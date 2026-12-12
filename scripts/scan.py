@@ -1,0 +1,302 @@
+import argparse
+import json
+import math
+import re
+import sqlite3
+import subprocess
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import NamedTemporaryFile
+from contextlib import closing
+from datetime import date, datetime, timezone
+from pathlib import Path
+from statistics import mean
+
+from indicators import analyze, grade, relative, trend
+from outcomes import summarize
+
+
+def download(url):
+    command = ['curl', '-fsSL', '--max-time', '20', '--retry', '1', url]
+    try:
+        return subprocess.check_output(command)
+    except subprocess.CalledProcessError as error:
+        if error.returncode not in (18, 52, 56):
+            raise
+        return subprocess.check_output(command)
+
+
+def constituents(day):
+    import xlrd
+    pool = {}
+    for index in ('000510', '000300', '931068'):
+        url = f'https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/{index}cons.xls'
+        sheet = xlrd.open_workbook(file_contents=download(url)).sheet_by_index(0)
+        for pos in range(1, sheet.nrows):
+            row = sheet.row_values(pos)
+            if str(row[0]) != day.replace('-', '') or row[1] != index:
+                raise ValueError(f'{index} 成分日期或代码不符，请提供当日名单')
+            prefix = {'上海证券交易所': 'sh', '深圳证券交易所': 'sz', '北京证券交易所': 'bj'}[row[7]]
+            pool[prefix+row[4]] = row[5]
+    return pool
+
+
+def fetch(code, day, sources, period='day', *, before=None):
+    if not re.fullmatch(r'(sh|sz|bj)[0-9]{6}', code):
+        raise ValueError(code)
+    url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},{period},,,260,qfq'
+    def parse(raw):
+        if before:
+            raw = [row for row in raw if row[0] < before]
+            if period == 'week' and raw and raw[-1][0] != day:
+                return validate([[row[0], *map(float, row[1:6])] for row in raw], raw[-1][0], 1)
+        return validate([[row[0], *map(float, row[1:6])] for row in raw], day, 1)
+    try:
+        data = json.loads(download(url))['data'][code]
+        rows = parse(data.get('qfq'+period) or data[period])
+    except (KeyError, IndexError, AttributeError, ValueError, TypeError, subprocess.CalledProcessError):
+        market = 1 if code.startswith('sh') else 0
+        interval = 101 if period == 'day' else 102
+        url = (f'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={market}.{code[2:]}'
+               f'&klt={interval}&fqt=1&end=20500101&lmt=260&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57')
+        data = json.loads(download(url))['data']
+        if data['code'] != code[2:]:
+            raise ValueError('代码不符')
+        rows = parse([line.split(',') for line in data['klines']])
+    sources[code+'/'+period] = url
+    return rows
+
+
+def validate(rows, day, minimum):
+    if len(rows) < minimum or rows[-1][0] != day:
+        raise ValueError('历史不足或行情日期不符')
+    previous = ''
+    for stamp, opening, close, high, low, volume in rows:
+        date.fromisoformat(stamp)
+        if not (stamp > previous and 0 < low <= min(opening, close) <= max(opening, close) <= high
+                and math.isfinite(high) and math.isfinite(volume) and volume > 0):
+            raise ValueError(f'{stamp} 行情无效')
+        previous = stamp
+    return rows
+
+
+def write_json(path, value):
+    payload = json.dumps(value, ensure_ascii=False, allow_nan=False)
+    with NamedTemporaryFile('w', dir=path.parent, encoding='utf-8', delete=False) as stream:
+        stream.write(payload)
+    Path(stream.name).replace(path)
+
+
+def cached_loader(folder, refresh):
+    def load(code, day, sources, period='day'):
+        if not re.fullmatch(r'(sh|sz|bj)[0-9]{6}', code):
+            raise ValueError('无效代码')
+        path = folder / day / f'{code}.{period}.json'
+        key = code+'/'+period
+        minimum = 252 if period == 'day' else 200
+        if path.exists() and not refresh:
+            try:
+                saved = json.loads(path.read_bytes())
+                rows = validate(saved['rows'], day, minimum)
+                sources[key] = saved['source']
+                return rows
+            except (ValueError, TypeError, KeyError, IndexError):
+                pass
+        rows = fetch(code, day, sources, period)
+        if len(rows) >= minimum:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(path, dict(rows=rows, source=sources[key]))
+        return rows
+    return load
+
+
+def snapshot(day, pool, loader=None, workers=3):
+    load = loader or fetch
+    result = dict(day=day, names=pool, daily={}, weekly={}, errors={}, sources={})
+    def collect(code):
+        try:
+            return load(code, day, result['sources'])
+        except (KeyError, IndexError, AttributeError, ValueError, TypeError, subprocess.CalledProcessError) as error:
+            if code == 'sh000300':
+                raise ValueError('沪深300基准不可用') from error
+            result['errors'][code] = str(error)
+    result['daily']['sh000300'] = validate(collect('sh000300'), day, 252)
+    codes = ['sh000852', *pool]
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        for code, rows in zip(codes, executor.map(collect, codes)):
+            if rows:
+                result['daily'][code] = rows
+    result['retrieved'] = datetime.now(timezone.utc).isoformat()
+    return result
+
+
+def research(checks, minimum):
+    weights = dict(cap=15, revenue=15, roe3=15, profit_growth=15, cash=15,
+                   margin=10, stability=5, turnover=10)
+    ranks = checks.get('percentiles') or {}
+    quality = None
+    amount = checks.get('amount20')
+    if not checks.get('source') or type(amount) not in (float, int) or not 0 <= amount < math.inf:
+        amount = None
+    if (checks.get('source') and checks.get('industry') and isinstance(ranks, dict)
+            and all(type(ranks.get(key)) in (float, int) and 0 <= ranks[key] <= 100 for key in weights)):
+        quality = sum(ranks[key]*weight for key, weight in weights.items())/100
+    liquid = True if not minimum else None if amount is None else amount >= minimum
+    return dict(quality=quality, amount20=amount, liquid=liquid)
+
+
+def screen(raw, review, args, online=False, loader=None):
+    day = raw['day']
+    if args.day != day or review.get('day', day) != day or (review and 'day' not in review):
+        raise ValueError('复核或快照日期不匹配')
+    daily = raw['daily']
+    index = validate(daily['sh000300'], day, 252)
+    market = {'沪深300': trend(index), 'close': index[-1][2], 'return5': 100*(index[-1][2]/index[-6][2]-1)}
+    errors = dict(raw.get('errors', {}))
+    try:
+        market['中证1000'] = trend(validate(daily['sh000852'], day, 200))
+    except (KeyError, ValueError) as error:
+        errors['sh000852'] = str(error)
+    records = {}
+    breadth = Counter()
+    iv = review.get('iv') if review.get('iv_source') else None
+    for code, name in raw['names'].items():
+        try:
+            rows = validate(daily[code], day, 252)
+        except (KeyError, ValueError, TypeError) as error:
+            errors.setdefault(code, str(error))
+            continue
+        data = analyze(rows, index, args.atr)
+        price = data['price']
+        breadth['up'] += price > rows[-2][2]
+        breadth['low60'] += rows[-1][4] < min(row[4] for row in rows[-61:-1])
+        for size in (20, 60):
+            breadth[f'above{size}'] += price > mean(row[2] for row in rows[-size:])
+        checks = dict(review.get('stocks', {}).get(code, {}))
+        data.update(research(checks, getattr(args, 'min_amount', 0)))
+        if checks.get('clear') is True and checks.get('verified_close') != price:
+            checks.pop('clear')
+            errors[code] = '收盘价未交叉确认'
+        industry = checks.get('industry')
+        if industry:
+            try:
+                sector = validate(review['sectors'][industry], day, 61)
+                if [row[0] for row in sector[-61:]] != [row[0] for row in index[-61:]]:
+                    raise ValueError('行业交易日不匹配')
+                data.update(industry=industry, sector_rs=relative(sector, index), stock_rs=relative(rows, sector))
+            except (KeyError, ValueError, TypeError) as error:
+                errors[code+'/sector'] = str(error)
+        def evaluate(dynamic):
+            return grade(data, checks, iv, dynamic, args.buy, args.sell)
+        if any(evaluate(mode)['status'] not in ('未命中', '排除') for mode in (False, True)):
+            try:
+                if online:
+                    raw['weekly'][code] = (loader or fetch)(code, day, raw['sources'], 'week')
+                weeks = [bar for bar in raw['weekly'][code] if bar[0] <= day and
+                         (date.fromisoformat(bar[0]).isocalendar()[:2] != date.fromisoformat(day).isocalendar()[:2]
+                          or date.fromisoformat(day).weekday() == 4 or review.get('week_end') is True)]
+                validate(weeks, weeks[-1][0], 200)
+                if (date.fromisoformat(day)-date.fromisoformat(weeks[-1][0])).days > 10:
+                    raise ValueError('周线过期')
+                data['weekly'] = 100*(price/mean(row[2] for row in weeks[-200:])-1)
+            except (KeyError, ValueError, IndexError, AttributeError, TypeError, subprocess.CalledProcessError) as error:
+                errors[code+'/week'] = str(error)
+        records[code] = dict(name=name, **data, baseline=evaluate(False), dynamic=evaluate(True), review=checks)
+    if not records:
+        raise ValueError(f'无有效行情，检查输入或数据源 {list(errors.items())[:3]}')
+    market['pool_pct'] = {key: 100*count/len(records) for key, count in breadth.items()}
+    counts = Counter(item['baseline']['status'] for item in records.values())
+    counts['行情不足'] = len(raw['names'])-len(records)
+    return dict(day=day, market=market, counts=counts, errors=errors, records=records, iv=iv,
+                previous_day=index[-2][0], retrieved=raw.get('retrieved'), iv_source=review.get('iv_source'))
+
+
+def track(db, scope, report, save):
+    db.execute('CREATE TABLE IF NOT EXISTS scans(scope TEXT, day TEXT, payload TEXT, PRIMARY KEY(scope,day))')
+    last = db.execute('SELECT payload FROM scans WHERE scope=? AND day=?',
+                      (scope, report['previous_day'])).fetchone()
+    previous = json.loads(last[0])['records'] if last else {}
+    ranks = {'未命中': 0, 'C': 1, 'B': 2, 'A左': 3, 'A右': 3}
+    for code, item in report['records'].items():
+        old = previous.get(code, {})
+        before = old.get('baseline', {}).get('status')
+        current = item['baseline']['status']
+        item['previous'] = before
+        if before not in ranks or current not in ranks:
+            item['change'] = '不可比'
+        elif before == current:
+            item['change'] = '维持'
+        elif not ranks[before] or not ranks[current]:
+            item['change'] = '新增' if ranks[current] else '退出'
+        else:
+            delta = ranks[current]-ranks[before]
+            item['change'] = '升级' if delta > 0 else '降级' if delta < 0 else '换型'
+        if ranks.get(current, 0):
+            item['streak'] = old.get('streak', 0)+1
+            item['first'] = old.get('first', report['day'])
+    if save:
+        db.execute('INSERT OR REPLACE INTO scans VALUES (?,?,?)',
+                   (scope, report['day'], json.dumps(report, ensure_ascii=False, allow_nan=False)))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('day', type=lambda value: date.fromisoformat(value).isoformat())
+    parser.add_argument('--scope', default='indices')
+    parser.add_argument('--directory', type=Path, default=Path.home()/'.gridweaver'/'ashare-dip')
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--pool', type=Path)
+    inputs.add_argument('--snapshot', type=Path)
+    inputs.add_argument('--codes', nargs='+')
+    parser.add_argument('--review', type=Path)
+    parser.add_argument('--save', action='store_true')
+    parser.add_argument('--refresh', action='store_true')
+    parser.add_argument('--workers', type=int, choices=range(1, 7), default=3)
+    parser.add_argument('--min-amount', type=float, default=0)
+    parser.add_argument('--atr', type=float, default=1.5)
+    parser.add_argument('--buy', type=float, default=0.0)
+    parser.add_argument('--sell', type=float, default=0.0)
+    args = parser.parse_args()
+    if not 0 <= args.min_amount < math.inf:
+        parser.error('最低成交额无效')
+    if not re.fullmatch(r'[\w-]+', args.scope) or ((args.codes or args.pool) and args.scope == 'indices'):
+        parser.error('自定义股票池需指定独立 --scope，仅用字母、数字、下划线或短横线')
+    if not (0 <= args.buy < 1 and 0 <= args.sell < 1 and 0 < args.atr < math.inf):
+        parser.error('费率或 ATR 倍数无效')
+    def read(path):
+        return json.loads(path.read_text(encoding='utf-8-sig'))
+    folder = args.directory/args.scope
+    folder.mkdir(parents=True, exist_ok=True)
+    loader = cached_loader(args.directory/'quotes', args.refresh)
+    if args.snapshot:
+        raw = read(args.snapshot)
+        if raw.get('scope') != args.scope:
+            parser.error('快照股票池不匹配')
+    else:
+        if args.pool:
+            pool = read(args.pool)
+        elif args.codes:
+            pool = {code: code for code in args.codes}
+        else:
+            pool = constituents(args.day)
+        raw = snapshot(args.day, pool, loader, args.workers)
+        raw['scope'] = args.scope
+    review = read(args.review) if args.review else {}
+    report = screen(raw, review, args, not args.snapshot, loader)
+    report.update(scope=args.scope, buy=args.buy, sell=args.sell, atr=args.atr, sources=raw.get('sources'))
+    report['min_amount'] = args.min_amount
+    if not args.snapshot:
+        write_json(folder/f'{args.day}.snapshot.json', raw)
+    with closing(sqlite3.connect(folder/'history.sqlite')) as db, db:
+        scope = f'v2:{args.scope}:{args.buy}:{args.sell}'
+        if args.min_amount:
+            scope += f':amount={args.min_amount}'
+        track(db, scope, report, args.save)
+        report['outcomes'] = summarize(db, scope, report, raw['daily'])
+    output = folder/f'{args.day}.json'
+    write_json(output, report)
+    print(output, dict(report['counts']))
+
+
+if __name__ == '__main__':
+    main()

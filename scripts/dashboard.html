@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GridWeaver · A 股晨报</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f8f7;color:#192e33;font:14px/1.6 'PingFang SC','Microsoft YaHei',sans-serif;font-variant-numeric:tabular-nums}
+header{background:#103936;color:white}main,header div{max-width:1260px;margin:auto;padding:20px 4%}header div,.bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header b{font: bold 20px Georgia;color:#a4f3ce}header span:last-child{margin-left:auto;color:#d3e8dd}
+h1{font-size:22px;margin-right:auto}h2{font-size:17px}select,input{max-width:100%;font:inherit;color:inherit;border:1px solid #cbd6d3;border-radius:5px;background:white;padding:7px 10px}small,#status{color:#546b73}section{border-top:1px solid #ccd9d6;margin-top:18px;padding-top:12px}.scroll{overflow:auto;max-height:380px}table{width:100%;white-space:nowrap;border-collapse:collapse;background:white}td,th{text-align:right;padding:11px 14px;border-bottom:1px solid #e3ebe9}th{background:#eaf0ef;position:sticky;top:0;font-size:13px;color:#43595a}td:first-child,th:first-child{text-align:left}button{font:inherit;color:#006f63;border:0;background:none;cursor:pointer;padding:0;font-weight:600}tr.active,tr:hover{background:#e3f7ef}.gain{color:#bd3837}.loss{color:#007958}#plot{width:100%;height:230px;background:white}#metric{font-weight:bold;color:#116258}#note{color:#965714}#history{margin-left:auto}footer{padding:20px 0;color:#647473}
+</style>
+<header><div><b>GridWeaver</b><span>A 股晨报</span><span>周一至周五 · 北京时间 09:00</span></div></header>
+<main>
+<div class="bar"><h1>每日扫描</h1><select id="date" aria-label="扫描日期"></select><select id="mode" aria-label="方案"><option value="baseline">基准方案</option><option value="dynamic">动态方案</option></select></div>
+<div id="status" role="status">正在读取扫描记录…</div>
+<section><div class="bar"><h2 id="metric">股票名单</h2><input type="search" id="query" placeholder="股票简称或代码" aria-label="搜索股票"></div>
+<div class="scroll"><table><thead><tr><th>每日优选</th><th>评级</th><th>流通市值（亿）</th><th>归母净利（亿）</th><th>报告期</th><th>收盘</th><th>回撤</th><th>RS5</th><th>入场上限</th><th>止损</th><th>目标</th><th>盈亏比</th></tr></thead><tbody id="stocks"></tbody></table></div><p id="note"></p></section>
+<section id="detail" hidden><div class="bar"><h2 id="name"></h2><select id="history" aria-label="时间范围"><option value="60">近60日</option><option value="20">近20日</option><option value="0">全部</option></select></div>
+<p id="change"></p><canvas id="plot" aria-label="前复权收盘价走势"></canvas><small id="range"></small>
+<div class="scroll"><table><thead><tr><th>行情日</th><th>收盘价</th><th>日涨跌</th><th>相对信号日</th></tr></thead><tbody id="timeline"></tbody></table></div></section>
+<footer>日线前复权 · 待核项尚未通过完整复核 · 价格变化不代表成交收益</footer>
+</main>
+<script>
+const el=id=>document.getElementById(id), fmt=value=>value==null?'—':value.toFixed(2)
+const pct=(price,base)=>base?((price/base-1)*100).toFixed(2)+'%':'—'
+let board, active, series=[], anchor, revision=0
+async function get(url){const response=await fetch(url,{cache:'no-store'});if(!response.ok)throw Error();return response.json()}
+function row(parent,values){const line=el(parent).insertRow();for(const value of values)line.insertCell().textContent=value;return line}
+function render(){
+ if(!board)return
+ const mode=el('mode').value, ranks=['A右','A左','B','C','待核']
+ const stocks=board.stocks.filter(item=>item.net_profit>0&&item.float_cap>5e10).sort((left,right)=>left.rank-right.rank).slice(0,3)
+ const visible=stocks.filter(item=>(item.name+item.code).includes(el('query').value.trim()))
+ el('metric').textContent=`优选 ${stocks.length} · A/B ${stocks.filter(item=>ranks.slice(0,3).includes(item[mode].status)).length} · 观察 ${stocks.filter(item=>item[mode].status==='C').length} · 待核 ${stocks.filter(item=>item[mode].status==='待核').length}`
+ el('stocks').replaceChildren();el('detail').hidden=true;revision++
+ el('note').textContent=visible.length?'':board.summary?'没有匹配的股票':'暂无已完成的扫描'
+ for(const item of visible){
+  const signal=item[mode], pending=Object.keys(signal.pending)[0], limit=signal.limit??signal.pending[pending]?.limit
+    const line=row('stocks',['',signal.status+(signal.status==='待核'?' · '+pending:''),fmt(item.float_cap/1e8),fmt(item.net_profit/1e8),item.period,fmt(item.price),fmt(item.draw)+'%',fmt(item.rs['5']),fmt(limit),fmt(signal.stop),fmt(signal.target),fmt(signal.ratio)])
+  const button=document.createElement('button');button.textContent=item.name+' '+item.code.slice(2);line.cells[0].append(button)
+  line.onclick=()=>selectStock(item,line)
+ }
+ if(visible.length)el('stocks').rows[Math.max(0,visible.findIndex(item=>item.code===active))].click()
+}
+async function selectStock(item,line){
+ const current=++revision;active=item.code;series=[];el('detail').hidden=true
+ for(const other of el('stocks').rows)other.classList.toggle('active',line===other)
+ el('note').textContent='读取价格…'
+ try{
+  const data=await get('api/prices/'+item.code);if(current!==revision)return
+  series=data.points;anchor=board.runs.find(run=>run[0]===board.day)[1]
+  const base=series.find(point=>point[0]===anchor)?.[1]
+  const pending=item[el('mode').value].pending
+  const labels={source:'来源',clear:'基本面排雷',cheap:'估值',week:'周线',iv:'波动率',amount20:'成交额',RS5:'相对强度'}
+  el('note').textContent=Object.entries(pending).map(([level,info])=>level+' 待核 '+info.missing.map(key=>labels[key]).join('、')).join(' · ')
+  el('name').textContent=item.name+' · 价格时间线';el('detail').hidden=false
+  el('change').textContent=`信号行情日 ${anchor} · 最新 ${series.at(-1)[0]} 收盘 ${fmt(series.at(-1)[1])} · 累计 ${pct(series.at(-1)[1],base)}`
+  el('timeline').replaceChildren()
+  series.forEach(([day,price],index)=>{const line=row('timeline',[day,fmt(price),pct(price,series[index-1]?.[1]),day>=anchor?pct(price,base):'—']);if(day===anchor)line.className='active';el('timeline').prepend(line)})
+  draw()
+ }catch{if(current===revision)el('note').textContent='时间线暂不可用'}
+}
+function draw(){
+ if(!series.length||el('detail').hidden)return
+ const points=series.slice(-Number(el('history').value)), canvas=el('plot'), width=canvas.clientWidth, scale=devicePixelRatio
+ canvas.width=width*scale;canvas.height=230*scale
+ const ctx=canvas.getContext('2d');ctx.scale(scale,scale)
+ const values=points.map(point=>point[1]),low=Math.min(...values),high=Math.max(...values)
+ ctx.fillStyle='#506566';ctx.strokeStyle='#dae6e1';ctx.font='12px monospace'
+ for(let step=0;step<=4;step++){const top=18+step*48;ctx.fillText(fmt(high-(high-low)*step/4),4,top+4);ctx.fillRect(64,top,width-74,.3)}
+ ctx.beginPath();ctx.strokeStyle='#007966';ctx.lineWidth=2
+ points.forEach(([day,price],index)=>{const left=64+index*(width-76)/Math.max(points.length-1,1),top=18+192*(high-price)/(high-low||1);ctx.lineTo(left,top);if(day===anchor){ctx.fillStyle='#d08513';ctx.fillRect(left-2,12,3,205)}});ctx.stroke()
+ el('range').textContent=points[0][0]+' 至 '+points.at(-1)[0]+' · 橙线为信号行情日'
+}
+async function load(day=''){
+ try{board=await get('api/board?day='+encodeURIComponent(day));const latest=board.runs[0], summary=board.summary
+ el('date').replaceChildren(...board.runs.filter(run=>run[2]==='完成').map(run=>new Option('扫描 '+run[0],run[0],false,run[0]===board.day)))
+ el('status').textContent=latest?`${latest[0]} ${latest[2]}`+(summary?` · 行情 ${board.runs.find(run=>run[0]===board.day)[1]} · 沪深300 ${fmt(summary.market.close)} · 有效 ${summary.valid} · 异常 ${summary.issues}`:''):'等待首次工作日扫描'
+ render()}catch{el('status').textContent='服务连接失败'}
+}
+el('date').onchange=()=>load(el('date').value);el('mode').onchange=render;el('query').oninput=render;el('history').onchange=draw;window.onresize=draw
+load();setInterval(()=>{if(!el('date').selectedIndex||!board?.day)load()},60000)
+</script>
+</html>
