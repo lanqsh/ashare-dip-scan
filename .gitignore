@@ -1,0 +1,22 @@
+# Local configuration and watchlists
+.env
+.env.*
+!.env.example
+pool.json
+leaders.json
+review.json
+reviews/
+
+# Scan results and dashboard state
+quotes/
+*.snapshot.json
+????-??-??.json
+*.sqlite
+*.sqlite-*
+*.log
+*.pid
+
+# Local Python environments
+.venv/
+venv/
+__pycache__/

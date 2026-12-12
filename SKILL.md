@@ -30,7 +30,7 @@ description: "扫描 A 股龙头与自选股、复盘超跌反转、跟踪评级
 
 ```bash
 python -B scripts/scan.py 2026-12-11
-python -B scripts/scan.py 2026-12-11 --scope watch --codes sh600673 sz002352
+python -B scripts/scan.py 2026-12-11 --scope watch --codes '<交易所前缀加六位代码>'
 python -B scripts/scan.py 2026-12-11 --scope leaders --pool leaders.json
 ```
 
@@ -45,14 +45,14 @@ python -B scripts/scan.py 2026-12-11 --scope watch --snapshot 2026-12-11.snapsho
 复核文件示意，未知项留空或省略，示例不能当作证据。
 
 ```json
-{"day":"2026-12-11","iv":null,"iv_source":null,"stocks":{"sh600673":{"source":null,"verified_close":null,"clear":null,"cheap":null,"industry":null}},"sectors":{}}
+{"day":"2026-12-11","iv":null,"iv_source":null,"stocks":{"<交易所前缀加六位代码>":{"source":null,"verified_close":null,"clear":null,"cheap":null,"industry":null}},"sectors":{}}
 ```
 
 - 按第 4 节逐项查证，在股票项中补充 `source` 证据链接列表、核查时间、事件、判断依据和独立行情源收盘价 `verified_close`。`clear` 全部适用排雷通过才填 true，明确拦截填 false。`cheap` 仅依据估值分位填写布尔值。不得把资料缺失填成通过。`iv` 以百分数填入，必须附 `iv_source`。假期提前收周时，核对交易日历后才填 `week_end: true`。
 - `industry` 填当日申万二级行业，`sectors` 以同名行业为键提供至少 61 个对齐交易日的行业指数。日周线行格式统一为 `[日期, 开, 收, 高, 低, 量]`，日期按 YYYY-MM-DD 升序。无行业行情标记缺失，勿用个股走势替代。
 
 1. 从[中证指数](https://www.csindex.com.cn/)核对指数名称和成分日期。成分表可尝试 `https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/{指数代码}cons.xls`。历史日期不能直接套用最新名单。
-2. 通过可用行情工具或腾讯证券历史行情获取截至 T 的前复权日线，至少 252 根，含开高低收和成交量。沪深示例 `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600519,day,,,260,qfq`。另取沪深300指数日线、候选股最近 200 根已完成周线，周中排除未完成周。周线与日线使用同一复权基准。
+2. 通过可用行情工具或腾讯证券历史行情获取截至 T 的前复权日线，至少 252 根，含开高低收和成交量。沪深示例 `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={交易所前缀加六位代码},day,,,260,qfq`。另取沪深300指数日线、候选股最近 200 根已完成周线，周中排除未完成周。周线与日线使用同一复权基准。
 3. 校验代码、日期、重复行、价格区间、成交量单位和除权除息。候选收盘价与另一行情源交叉验证。不得用停牌零量制造缩量信号。行情冲突、过期、抓取失败或日线不足单列，不补零。缺周线仅阻断依赖周线的判断。
 4. 用可执行计算工具逐股计算，先做量价初筛，再对所有命中者核查基本面。记录来源链接、取数时间和失败原因。无法运行计算或无法获得行情时，说明未完成的范围及所需字段，不生成虚构名单或零命中结论。
 

@@ -35,7 +35,7 @@ class ScanTests(unittest.TestCase):
         with TemporaryDirectory() as folder, patch.object(scan, 'fetch', side_effect=fetch) as mock:
             loader = scan.cached_loader(Path(folder), False)
             for _ in range(2):
-                scan.snapshot(self.rows[-1][0], ['sh600673'], loader)
+                scan.snapshot(self.rows[-1][0], ['sh000000'], loader)
             self.assertEqual(mock.call_count, 3)
 
     def test_missing_amount(self):
@@ -43,13 +43,13 @@ class ScanTests(unittest.TestCase):
         self.assertTrue(scan.research(dict(source=['fixture'], amount20=100), 100)['liquid'])
 
     def test_fallback(self):
-        backup = json.dumps({'data': {'code': '600673', 'klines': ['2026-12-11,2,2,2,2,100']}})
+        backup = json.dumps({'data': {'code': '000000', 'klines': ['2026-12-11,2,2,2,2,100']}})
         for primary in (None, {'day': [['2026-12-10', 1, 1, 1, 1, 100]]}):
             sources = {}
-            main = json.dumps({'data': {'sh600673': primary}})
+            main = json.dumps({'data': {'sh000000': primary}})
             with patch.object(scan, 'download', side_effect=[main, backup]):
-                self.assertEqual(scan.fetch('sh600673', '2026-12-11', sources)[0][2], 2)
-                self.assertIn('eastmoney', sources['sh600673/day'])
+                self.assertEqual(scan.fetch('sh000000', '2026-12-11', sources)[0][2], 2)
+                self.assertIn('eastmoney', sources['sh000000/day'])
 
     def test_replay(self):
         day = self.rows[-1][0]
@@ -59,7 +59,7 @@ class ScanTests(unittest.TestCase):
             def fixture(code, stamp, sources, period):
                 sources[code+'/'+period] = 'fixture'
                 return self.rows
-            with patch.object(scan, 'fetch', fixture), patch('sys.argv', base+['--codes', 'sh600673']):
+            with patch.object(scan, 'fetch', fixture), patch('sys.argv', base+['--codes', 'sh000000']):
                 scan.main()
             first = json.loads(path.read_bytes())
             with patch('sys.argv', base+['--snapshot', str(path.with_suffix('.snapshot.json'))]):
