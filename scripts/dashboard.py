@@ -162,6 +162,10 @@ def tick(now):
 
 
 def schedule():
+    import auto_scan
+    auto_scan_thread = threading.Thread(target=auto_scan.main, daemon=True, name='auto-scan')
+    auto_scan_thread.start()
+
     while True:
         try:
             tick(datetime.now(BEIJING))
