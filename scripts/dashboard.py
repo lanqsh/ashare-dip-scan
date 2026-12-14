@@ -59,7 +59,7 @@ def financials(code, market_day, day):
     number = code[2:]
     market = 1 if code.startswith('sh') else 0
     try:
-        quote = json.loads(scan.download(f'https://push2.eastmoney.com/api/qt/stock/get?secid={market}.{number}&fields=f57,f117,f163,f124&fltt=2'))['data']
+        quote = json.loads(scan.download(f'https://push2.eastmoney.com/api/qt/stock/get?secid={market}.{number}&fields=f57,f117,f164,f124&fltt=2'))['data']
         stamp = datetime.fromtimestamp(quote['f124'], BEIJING).date().isoformat()
         if quote['f57'] != number or stamp != market_day:
             raise ValueError('流通市值行情不匹配')
