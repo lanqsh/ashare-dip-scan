@@ -4,6 +4,7 @@ import math
 import re
 import sqlite3
 import subprocess
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from tempfile import NamedTemporaryFile
@@ -44,6 +45,7 @@ def constituents(day):
 def fetch(code, day, sources, period='day', *, before=None):
     if not re.fullmatch(r'(sh|sz|bj)[0-9]{6}', code):
         raise ValueError(code)
+    time.sleep(0.1)
     url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},{period},,,260,qfq'
     def parse(raw):
         if before:
@@ -251,7 +253,7 @@ def main():
     parser.add_argument('--review', type=Path)
     parser.add_argument('--save', action='store_true')
     parser.add_argument('--refresh', action='store_true')
-    parser.add_argument('--workers', type=int, choices=range(1, 7), default=3)
+    parser.add_argument('--workers', type=int, choices=range(1, 7), default=1)
     parser.add_argument('--min-amount', type=float, default=0)
     parser.add_argument('--atr', type=float, default=1.5)
     parser.add_argument('--buy', type=float, default=0.0)
