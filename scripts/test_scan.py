@@ -20,12 +20,13 @@ class ScanTests(unittest.TestCase):
     def test_shortlist(self):
         from dashboard import shortlist
         records = {str(score): dict(baseline=dict(status='B', ratio=score), net_profit=1,
-                                    float_cap=50_000_000_001) for score in range(8)}
+                                            float_cap=100_000_000_001, pe_ttm=20) for score in range(8)}
         records['7']['net_profit'] = -1
         records['6']['net_profit'] = 0
-        records['5']['float_cap'] = 50_000_000_000
-        del records['4']['net_profit']
-        self.assertEqual(shortlist(records), ['3', '2', '1'])
+        records['5']['float_cap'] = 100_000_000_000
+        records['4']['pe_ttm'] = 50
+        del records['3']['net_profit']
+        self.assertEqual(shortlist(records), ['2', '1', '0'])
         self.assertEqual(shortlist({'5': records['5']}), [])
 
     def test_resume(self):

@@ -40,10 +40,10 @@ def shortlist(records):
     ranks = {'A右': 0, 'A左': 1, 'B': 2, 'C': 3}
     qualified = []
     for code, item in records.items():
-        profit, cap = item.get('net_profit'), item.get('float_cap')
-        if not all(type(value) in (int, float) and math.isfinite(value) for value in (profit, cap)):
+        profit, cap, pe = item.get('net_profit'), item.get('float_cap'), item.get('pe_ttm')
+        if not all(type(value) in (int, float) and math.isfinite(value) for value in (profit, cap, pe)):
             continue
-        if profit <= 0 or cap <= 50_000_000_000:
+        if profit <= 0 or cap <= 100_000_000_000 or not 0 < pe < 50:
             continue
         signal = item['baseline']
         pending = signal['status'] == '待核'
@@ -59,16 +59,18 @@ def financials(code, market_day, day):
     number = code[2:]
     market = 1 if code.startswith('sh') else 0
     try:
-        quote = json.loads(scan.download(f'https://push2.eastmoney.com/api/qt/stock/get?secid={market}.{number}&fields=f57,f117,f124&fltt=2'))['data']
+        quote = json.loads(scan.download(f'https://push2.eastmoney.com/api/qt/stock/get?secid={market}.{number}&fields=f57,f117,f163,f124&fltt=2'))['data']
         stamp = datetime.fromtimestamp(quote['f124'], BEIJING).date().isoformat()
         if quote['f57'] != number or stamp != market_day:
             raise ValueError('流通市值行情不匹配')
         cap = float(quote['f117'])
+        pe = float(quote['f164'])
     except (scan.subprocess.CalledProcessError, KeyError, TypeError, ValueError):
         fields = scan.download(f'https://qt.gtimg.cn/q={code}').split(b'~')
         if fields[2].decode() != number or fields[30][:8].decode() != market_day.replace('-', ''):
             raise ValueError('备用流通市值行情不匹配')
         cap = float(fields[44])*100_000_000
+        raise ValueError('备用行情缺少市盈率TTM')
     url = ('https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_DMSK_FN_INCOME'
            '&columns=SECURITY_CODE,REPORT_DATE,NOTICE_DATE,PARENT_NETPROFIT'
            f'&filter=%28SECURITY_CODE%3D%22{number}%22%29&sortColumns=REPORT_DATE&sortTypes=-1&pageSize=5')
@@ -76,9 +78,9 @@ def financials(code, market_day, day):
     latest = max((row for row in reports if row['SECURITY_CODE'] == number and
                   row['REPORT_DATE'][:10] <= row['NOTICE_DATE'][:10] <= day), key=lambda row: row['REPORT_DATE'])
     profit = float(latest['PARENT_NETPROFIT'])
-    if not math.isfinite(profit) or not math.isfinite(cap) or cap <= 0:
+    if not all(math.isfinite(value) for value in (profit, cap, pe)) or cap <= 0:
         raise ValueError('财务数据无效')
-    return dict(net_profit=profit, float_cap=cap, period=latest['REPORT_DATE'][:10], disclosed=latest['NOTICE_DATE'][:10])
+    return dict(net_profit=profit, float_cap=cap, pe_ttm=pe, period=latest['REPORT_DATE'][:10], disclosed=latest['NOTICE_DATE'][:10])
 
 
 def publish(day, report, daily):

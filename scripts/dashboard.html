@@ -13,7 +13,7 @@ h1{font-size:22px;margin-right:auto}h2{font-size:17px}select,input{max-width:100
 <div class="bar"><h1>每日扫描</h1><select id="date" aria-label="扫描日期"></select><select id="mode" aria-label="方案"><option value="baseline">基准方案</option><option value="dynamic">动态方案</option></select></div>
 <div id="status" role="status">正在读取扫描记录…</div>
 <section><div class="bar"><h2 id="metric">股票名单</h2><input type="search" id="query" placeholder="股票简称或代码" aria-label="搜索股票"></div>
-<div class="scroll"><table><thead><tr><th>每日优选</th><th>评级</th><th>流通市值（亿）</th><th>归母净利（亿）</th><th>报告期</th><th>收盘</th><th>回撤</th><th>RS5</th><th>入场上限</th><th>止损</th><th>目标</th><th>盈亏比</th></tr></thead><tbody id="stocks"></tbody></table></div><p id="note"></p></section>
+<div class="scroll"><table><thead><tr><th>每日优选</th><th>评级</th><th>流通市值（亿）</th><th>市盈率TTM</th><th>归母净利（亿）</th><th>报告期</th><th>收盘</th><th>回撤</th><th>RS5</th><th>入场上限</th><th>止损</th><th>目标</th><th>盈亏比</th></tr></thead><tbody id="stocks"></tbody></table></div><p id="note"></p></section>
 <section id="detail" hidden><div class="bar"><h2 id="name"></h2><select id="history" aria-label="时间范围"><option value="60">近60日</option><option value="20">近20日</option><option value="0">全部</option></select></div>
 <p id="change"></p><canvas id="plot" aria-label="前复权收盘价走势"></canvas><small id="range"></small>
 <div class="scroll"><table><thead><tr><th>行情日</th><th>收盘价</th><th>日涨跌</th><th>相对信号日</th></tr></thead><tbody id="timeline"></tbody></table></div></section>
@@ -28,14 +28,14 @@ function row(parent,values){const line=el(parent).insertRow();for(const value of
 function render(){
  if(!board)return
  const mode=el('mode').value, ranks=['A右','A左','B','C','待核']
- const stocks=board.stocks.filter(item=>item.net_profit>0&&item.float_cap>5e10).sort((left,right)=>left.rank-right.rank).slice(0,3)
+ const stocks=board.stocks.filter(item=>item.net_profit>0&&item.float_cap>1e11&&item.pe_ttm>0&&item.pe_ttm<50).sort((left,right)=>left.rank-right.rank).slice(0,3)
  const visible=stocks.filter(item=>(item.name+item.code).includes(el('query').value.trim()))
  el('metric').textContent=`优选 ${stocks.length} · A/B ${stocks.filter(item=>ranks.slice(0,3).includes(item[mode].status)).length} · 观察 ${stocks.filter(item=>item[mode].status==='C').length} · 待核 ${stocks.filter(item=>item[mode].status==='待核').length}`
  el('stocks').replaceChildren();el('detail').hidden=true;revision++
  el('note').textContent=visible.length?'':board.summary?'没有匹配的股票':'暂无已完成的扫描'
  for(const item of visible){
   const signal=item[mode], pending=Object.keys(signal.pending)[0], limit=signal.limit??signal.pending[pending]?.limit
-    const line=row('stocks',['',signal.status+(signal.status==='待核'?' · '+pending:''),fmt(item.float_cap/1e8),fmt(item.net_profit/1e8),item.period,fmt(item.price),fmt(item.draw)+'%',fmt(item.rs['5']),fmt(limit),fmt(signal.stop),fmt(signal.target),fmt(signal.ratio)])
+    const line=row('stocks',['',signal.status+(signal.status==='待核'?' · '+pending:''),fmt(item.float_cap/1e8),fmt(item.pe_ttm),fmt(item.net_profit/1e8),item.period,fmt(item.price),fmt(item.draw)+'%',fmt(item.rs['5']),fmt(limit),fmt(signal.stop),fmt(signal.target),fmt(signal.ratio)])
   const button=document.createElement('button');button.textContent=item.name+' '+item.code.slice(2);line.cells[0].append(button)
   line.onclick=()=>selectStock(item,line)
  }
