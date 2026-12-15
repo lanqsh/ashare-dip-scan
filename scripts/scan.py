@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import math
 import re
 import sqlite3
@@ -297,7 +298,7 @@ def main():
         report['outcomes'] = summarize(db, scope, report, raw['daily'])
     output = folder/f'{args.day}.json'
     write_json(output, report)
-    print(output, dict(report['counts']))
+    logging.info(f'{output} {dict(report["counts"])}')
 
 
 if __name__ == '__main__':
