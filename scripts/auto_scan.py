@@ -15,7 +15,7 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s')
 
 REQUEST_INTERVAL = {}
 
-def rate_limit(key, min_interval=60):
+def rate_limit(key, min_interval=30):
     now = time.time()
     last = REQUEST_INTERVAL.get(key, 0)
     if now - last < min_interval:
@@ -28,7 +28,7 @@ def init_candidate_pool(day):
     pool = scan.constituents(day)
 
     candidates = {}
-    stats = {'科创板': 0, '创业板': 0, '市值不符': 0, '市盈率不符': 0, '亏损': 0, '失败': 0}
+    stats = {'科创板': 0, '创业板': 0, '市值不符': 0, '亏损': 0, '失败': 0}
 
     for code, name in pool.items():
         if code.startswith('sh688') or code.startswith('sz300'):
@@ -36,7 +36,7 @@ def init_candidate_pool(day):
             continue
 
         try:
-            rate_limit(f'finance_{code}', 60)
+            rate_limit(f'finance_{code}', 30)
             data = financials(code, day, day)
 
             if data['net_profit'] <= 0:
@@ -45,16 +45,14 @@ def init_candidate_pool(day):
             if data['float_cap'] <= 100_000_000_000:
                 stats['市值不符'] += 1
                 continue
-            if not 0 < data['pe_ttm'] < 50:
-                stats['市盈率不符'] += 1
-                continue
 
             candidates[code] = dict(name=name, **data)
-            logging.info(f'✓ {code} {name} 市值{data["float_cap"]/100_000_000:.0f}亿 PE{data["pe_ttm"]:.1f}')
+            logging.info(f'✓ {code} {name} 市值{data["float_cap"]/100_000_000:.0f}亿')
 
         except Exception as e:
             stats['失败'] += 1
             logging.warning(f'✗ {code} {name} - {e}')
+            time.sleep(30)
 
     with closing(connect()) as db:
         db.execute('CREATE TABLE IF NOT EXISTS candidate_pool(code TEXT PRIMARY KEY, name TEXT, data TEXT, updated TEXT)')
@@ -76,7 +74,7 @@ def scan_pool(market_day):
     loader = scan.cached_loader(Path.home()/'.gridweaver'/'ashare-dip'/'quotes', False)
 
     for code in pool:
-        rate_limit(f'quote_{code}', 60)
+        rate_limit(f'quote_{code}', 30)
 
     raw = scan.snapshot(market_day, pool, loader, workers=1)
     args = Namespace(day=market_day, atr=1.5, buy=0, sell=0, min_amount=0)
