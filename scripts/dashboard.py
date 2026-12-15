@@ -59,8 +59,11 @@ def financials(code, market_day, day):
     number = code[2:]
     time.sleep(0.5)
     fields = scan.download(f'https://qt.gtimg.cn/q={code}').split(b'~')
-    if fields[2].decode() != number or fields[30][:8].decode() != market_day.replace('-', ''):
-        raise ValueError('流通市值行情不匹配')
+    if fields[2].decode() != number:
+        raise ValueError('股票代码不匹配')
+    quote_date = fields[30][:8].decode()
+    if quote_date < market_day.replace('-', ''):
+        raise ValueError(f'行情过期: {quote_date}')
     cap = float(fields[44])*100_000_000
 
     url = ('https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_DMSK_FN_INCOME'
