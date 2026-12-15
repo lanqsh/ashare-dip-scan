@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import sys
 import time
 import logging
 from contextlib import closing
@@ -11,7 +12,13 @@ import scan
 from dashboard import financials, connect
 
 BEIJING = timezone(timedelta(hours=8))
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(message)s')
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S',
+    stream=sys.stdout
+)
+sys.stdout.reconfigure(line_buffering=True)
 
 REQUEST_INTERVAL = {}
 
@@ -48,10 +55,12 @@ def init_candidate_pool(day):
 
             candidates[code] = dict(name=name, **data)
             logging.info(f'✓ {code} {name} 市值{data["float_cap"]/100_000_000:.0f}亿')
+            sys.stdout.flush()
 
         except Exception as e:
             stats['失败'] += 1
             logging.warning(f'✗ {code} {name} - {e}')
+            sys.stdout.flush()
             time.sleep(30)
 
     with closing(connect()) as db:
@@ -62,6 +71,7 @@ def init_candidate_pool(day):
         db.commit()
 
     logging.info(f'候选池建立完成: {len(candidates)} 只 | 排除: {stats}')
+    sys.stdout.flush()
     return candidates
 
 def scan_pool(market_day):
