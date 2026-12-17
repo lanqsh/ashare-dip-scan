@@ -5,6 +5,7 @@ import math
 import re
 import sqlite3
 import os
+import sys
 import time
 from datetime import timedelta
 from urllib.parse import urlencode
@@ -25,6 +26,31 @@ from indicators import analyze, grade, relative, trend
 from outcomes import summarize
 
 
+API_MAX_ATTEMPTS = 3
+API_RETRYABLE_STATUS_CODES = frozenset((408, 429, 500, 502, 503, 504))
+
+
+class TimestampFormatter(logging.Formatter):
+    def format(self, record):
+        timestamp = self.formatTime(record, self.datefmt)
+        message = super().format(record)
+        return '\n'.join(f'{timestamp} - {line}' for line in message.splitlines())
+
+
+def configure_logging():
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    if not root.handlers:
+        root.addHandler(logging.StreamHandler(sys.stdout))
+
+    formatter = TimestampFormatter(
+        '%(levelname)s - %(message)s',
+        datefmt='%Y-%m-%d %H:%M:%S',
+    )
+    for handler in root.handlers:
+        handler.setFormatter(formatter)
+
+
 def api_get(path, params=None):
     key = os.getenv('API_KEY') or os.getenv('FINANCIAL_API_KEY')
     if not key:
@@ -32,11 +58,29 @@ def api_get(path, params=None):
     query = '?' + urlencode(params) if params else ''
     url = f'{API_BASE}{path}{query}'
     request = Request(url, headers={'X-api-key': key, 'Accept': 'application/json'})
-    try:
-        with urlopen(request, timeout=30) as response:
-            payload = json.loads(response.read())
-    except (HTTPError, URLError, TimeoutError) as error:
-        raise RuntimeError(f'API 网络请求失败: {error}') from error
+
+    for attempt in range(API_MAX_ATTEMPTS):
+        try:
+            with urlopen(request, timeout=30) as response:
+                payload = json.loads(response.read())
+            break
+        except HTTPError as error:
+            if error.code not in API_RETRYABLE_STATUS_CODES or attempt + 1 == API_MAX_ATTEMPTS:
+                raise RuntimeError(f'API 网络请求失败: {error}') from error
+            error.close()
+            retry_error = error
+        except (URLError, TimeoutError, ConnectionError) as error:
+            if attempt + 1 == API_MAX_ATTEMPTS:
+                raise RuntimeError(f'API 网络请求失败: {error}') from error
+            retry_error = error
+
+        delay = 2 ** attempt
+        logging.warning(
+            '%s 请求失败，第 %s/%s 次尝试后将在 %s 秒后重试: %s',
+            path, attempt + 1, API_MAX_ATTEMPTS, delay, retry_error,
+        )
+        time.sleep(delay)
+
     if payload.get('code') != 0:
         raise ValueError(f"API 请求失败: {payload.get('code')} {payload.get('message')}")
     return payload.get('data'), url
@@ -372,4 +416,5 @@ def main():
 
 
 if __name__ == '__main__':
+    configure_logging()
     main()

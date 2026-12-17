@@ -1,8 +1,11 @@
 import io
+import logging
+import sys
 import json
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta
+from http.client import RemoteDisconnected
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -269,6 +272,42 @@ class UpstreamContractTests(unittest.TestCase):
              patch.object(scan, 'urlopen', return_value=response({'code': 4001, 'message': 'rate limit'})):
             with self.assertRaisesRegex(ValueError, '4001'):
                 scan.api_get('/fixture')
+
+    def test_api_get_retries_transient_connection_failure(self):
+        response = io.BytesIO(json.dumps({'code': 0, 'data': {'item': [1]}}).encode())
+        with patch.dict('os.environ', {'API_KEY': 'fixture'}), \
+             patch.object(scan, 'urlopen', side_effect=[
+                 RemoteDisconnected('connection closed'), response,
+             ]) as urlopen, \
+             patch.object(scan.time, 'sleep') as sleep:
+            self.assertEqual(scan.api_get('/fixture')[0], {'item': [1]})
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    def test_api_get_reports_failure_after_retry_limit(self):
+        with patch.dict('os.environ', {'API_KEY': 'fixture'}), \
+             patch.object(scan, 'urlopen', side_effect=RemoteDisconnected('connection closed')) as urlopen, \
+             patch.object(scan.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'API 网络请求失败: connection closed'):
+                scan.api_get('/fixture')
+        self.assertEqual(urlopen.call_count, scan.API_MAX_ATTEMPTS)
+
+    def test_timestamp_formatter_prefixes_stack_trace_lines(self):
+        formatter = scan.TimestampFormatter(
+            '%(levelname)s - %(message)s',
+            datefmt='%Y-%m-%d %H:%M:%S',
+        )
+        try:
+            raise ValueError('fixture')
+        except ValueError:
+            record = logging.LogRecord(
+                'test', logging.ERROR, __file__, 1, 'request failed', (), sys.exc_info(),
+            )
+
+        lines = formatter.format(record).splitlines()
+        timestamp = lines[0].split(' - ', 1)[0]
+        self.assertTrue(all(line.startswith(timestamp + ' - ') for line in lines))
+        self.assertTrue(any('Traceback' in line for line in lines))
 
     def test_constituents_merge_and_weekly_fetch(self):
         row = ['20261211', '000510', 'index', 'index', '600000', 'stock', 'stock', '上海证券交易所']

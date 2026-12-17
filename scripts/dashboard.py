@@ -236,6 +236,7 @@ def prices(code):
 
 
 if __name__ == '__main__':
+    scan.configure_logging()
     initialize()
     threading.Thread(target=schedule, daemon=True).start()
     serve(app, host=os.getenv('HOST', '0.0.0.0'), port=int(os.getenv('PORT', '8096')))

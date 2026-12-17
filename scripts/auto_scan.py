@@ -12,12 +12,6 @@ import dashboard
 from dashboard import financials, connect
 
 BEIJING = timezone(timedelta(hours=8))
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S',
-    stream=sys.stdout
-)
 sys.stdout.reconfigure(line_buffering=True)
 
 REQUEST_INTERVAL = {}
@@ -57,9 +51,12 @@ def init_candidate_pool(day):
             logging.info(f'✓ {code} {name} 市值{data["float_cap"]/100_000_000:.0f}亿')
             sys.stdout.flush()
 
-        except Exception:
+        except Exception as error:
             stats['失败'] += 1
-            logging.warning('✗ %s %s 财务数据处理失败', code, name, exc_info=True)
+            logging.warning(
+                '✗ %s %s 财务数据处理失败: %s: %s',
+                code, name, type(error).__name__, error,
+            )
             sys.stdout.flush()
             time.sleep(1)
 
@@ -167,4 +164,5 @@ def main():
         time.sleep(60)
 
 if __name__ == '__main__':
+    scan.configure_logging()
     main()
