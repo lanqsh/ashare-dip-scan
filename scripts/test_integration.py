@@ -236,16 +236,40 @@ class UpstreamContractTests(unittest.TestCase):
                 scan.api_get('/fixture')
 
     def test_constituents_merge_and_weekly_fetch(self):
-        data = {'item': [{'thscode': '600000.SH', 'name': 'stock'}]}
-        with patch.object(scan, 'api_get', return_value=(data, 'fixture')) as api:
+        row = ['20261211', '000510', 'index', 'index', '600000', 'stock', 'stock', '上海证券交易所']
+        sheet = unittest.mock.Mock(nrows=2)
+        sheet.row_values.side_effect = lambda _: row
+        workbook = unittest.mock.Mock()
+        workbook.sheet_by_index.return_value = sheet
+        def open_workbook(file_contents):
+            row[1] = file_contents.decode()
+            return workbook
+        def open_url(url, timeout):
+            code = url.split('/')[-1][:6]
+            return io.BytesIO(code.encode())
+        with patch.object(scan, 'urlopen', side_effect=open_url) as download, \
+             patch.object(scan.xlrd, 'open_workbook', side_effect=open_workbook):
             self.assertEqual(scan.constituents('2026-12-11'), {'sh600000': 'stock'})
-            self.assertEqual(api.call_count, 3)
+            self.assertEqual(download.call_count, 3)
         stamp = int(datetime(2026, 12, 11, 12, tzinfo=dashboard.BEIJING).timestamp() * 1000)
         row = dict(date_ms=stamp, open_price=10, close_price=10, high_price=11, low_price=9, volume=100)
         data = {'item': [{'thscode': '600000.SH', 'item': [row]}]}
         with patch.object(scan, 'api_get', return_value=(data, 'fixture')) as api:
             self.assertEqual(scan.fetch('sh600000', '2026-12-11', {}, 'week')[0][2], 10)
             self.assertEqual(api.call_args.args[0], '/api/a-share/prices/historical-batch')
+
+    def test_constituents_reject_stale_or_empty_index(self):
+        sheet = unittest.mock.Mock(nrows=2)
+        sheet.row_values.return_value = ['20261210', '000510', '', '', '600000', 'stock', '', '上海证券交易所']
+        workbook = unittest.mock.Mock()
+        workbook.sheet_by_index.return_value = sheet
+        with patch.object(scan, 'urlopen', side_effect=lambda *args, **kwargs: io.BytesIO(b'xls')), \
+             patch.object(scan.xlrd, 'open_workbook', return_value=workbook):
+            with self.assertRaisesRegex(ValueError, '日期或代码不符'):
+                scan.constituents('2026-12-11')
+            sheet.nrows = 1
+            with self.assertRaisesRegex(ValueError, '成分股为空'):
+                scan.constituents('2026-12-11')
 
 
 if __name__ == '__main__':

@@ -18,6 +18,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from statistics import mean
 
+import xlrd
+
 from indicators import analyze, grade, relative, trend
 from outcomes import summarize
 
@@ -56,13 +58,26 @@ API_BASE = os.getenv('FINANCIAL_API_BASE', 'https://fuyao.aicubes.cn').rstrip('/
 
 def constituents(day):
     pool = {}
-    for index in ('000510.SH', '000300.SH', '931068.SH'):
-        data, _ = api_get('/api/a-share-index/constituents/ths-stock-list', {'thscode': index})
-        for item in data.get('item', []):
-            code = thscode_to_code(item['thscode'])
-            pool[code] = item.get('name') or code
-    if not pool:
-        raise ValueError('API 未返回指数成分股')
+    expected_date = date.fromisoformat(day).strftime('%Y%m%d')
+    exchanges = {'上海证券交易所': 'sh', '深圳证券交易所': 'sz', '北京证券交易所': 'bj'}
+    base = 'https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons'
+    for index in ('000510', '000300', '931068'):
+        url = f'{base}/{index}cons.xls'
+        try:
+            with urlopen(url, timeout=30) as response:
+                sheet = xlrd.open_workbook(file_contents=response.read()).sheet_by_index(0)
+        except (HTTPError, URLError, TimeoutError, xlrd.XLRDError) as error:
+            raise RuntimeError(f'{index} 指数成分股下载或解析失败: {error}') from error
+        if sheet.nrows <= 1:
+            raise ValueError(f'{index} 指数成分股为空')
+        for pos in range(1, sheet.nrows):
+            row = sheet.row_values(pos)
+            if len(row) < 8 or str(row[0]) != expected_date or row[1] != index:
+                raise ValueError(f'{index} 成分日期或代码不符，请提供当日名单')
+            code, name, exchange = row[4], row[5], row[7]
+            if not isinstance(code, str) or not re.fullmatch(r'[0-9]{6}', code) or exchange not in exchanges:
+                raise ValueError(f'{index} 成分股代码或交易所无效: {code} {exchange}')
+            pool[exchanges[exchange] + code] = name or code
     return pool
 
 
