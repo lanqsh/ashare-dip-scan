@@ -1,3 +1,4 @@
+import errno
 import json
 import math
 import sqlite3
@@ -13,7 +14,7 @@ from functools import partial
 
 import exchange_calendars as calendars
 from flask import Flask, request, send_from_directory
-from waitress import serve
+from waitress import create_server
 import scan
 
 ROOT = Path(os.getenv('SCAN_DATA', Path(__file__).resolve().parent))
@@ -235,8 +236,27 @@ def prices(code):
         return dict(points=points, signals=[[day, stamp, json.loads(data)['baseline']['status']] for day, stamp, data in signals])
 
 
-if __name__ == '__main__':
+def main():
     scan.configure_logging()
+    host = os.getenv('HOST', '0.0.0.0')
+    port = int(os.getenv('PORT', '8096'))
+
+    try:
+        server = create_server(app, host=host, port=port)
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            logging.error(
+                'Dashboard cannot start: %s:%s is already in use. '
+                'Stop the existing instance or choose another PORT.',
+                host, port,
+            )
+            raise SystemExit(1) from None
+        raise
+
     initialize()
     threading.Thread(target=schedule, daemon=True).start()
-    serve(app, host=os.getenv('HOST', '0.0.0.0'), port=int(os.getenv('PORT', '8096')))
+    server.run()
+
+
+if __name__ == '__main__':
+    main()

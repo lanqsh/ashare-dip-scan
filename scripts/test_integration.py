@@ -1,3 +1,4 @@
+import errno
 import io
 import logging
 import sys
@@ -125,6 +126,39 @@ class DashboardIntegrationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '行情快照.*4001 limit') as raised:
                 dashboard.financials('sh600000', '2026-12-11', '2026-12-14')
         self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+
+    def test_dashboard_does_not_start_scheduler_when_port_is_in_use(self):
+        with patch.object(dashboard.scan, 'configure_logging'), \
+             patch.object(dashboard, 'create_server',
+                          side_effect=OSError(errno.EADDRINUSE, 'Address already in use')), \
+             patch.object(dashboard.threading, 'Thread') as thread, \
+             self.assertLogs(level='ERROR') as logs:
+            with self.assertRaises(SystemExit) as raised:
+                dashboard.main()
+
+        self.assertEqual(raised.exception.code, 1)
+        thread.assert_not_called()
+        self.assertIn('is already in use', logs.output[0])
+
+    def test_dashboard_starts_scheduler_only_after_server_bind(self):
+        events = []
+        server = unittest.mock.Mock()
+        server.run.side_effect = lambda: events.append('run')
+
+        def create_server(*args, **kwargs):
+            events.append('bind')
+            return server
+
+        thread = unittest.mock.Mock()
+        thread.start.side_effect = lambda: events.append('scheduler')
+        with patch.object(dashboard.scan, 'configure_logging'), \
+             patch.object(dashboard, 'create_server', side_effect=create_server), \
+             patch.object(dashboard, 'initialize', side_effect=lambda: events.append('initialize')), \
+             patch.object(dashboard.threading, 'Thread', return_value=thread) as make_thread:
+            dashboard.main()
+
+        self.assertEqual(events, ['bind', 'initialize', 'scheduler', 'run'])
+        make_thread.assert_called_once_with(target=dashboard.schedule, daemon=True)
 
 
 class CandidatePoolTests(unittest.TestCase):

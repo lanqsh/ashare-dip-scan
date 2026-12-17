@@ -48,7 +48,7 @@ PYTHON=../venv/bin/python
 if [ -x ./venv/bin/python ]; then PYTHON=./venv/bin/python; fi
 ```
 
-前台调试时执行 `"$PYTHON" -Bu dashboard.py`，按 Ctrl+C 停止。长期运行时使用下面的后台命令。只启动一个实例，避免重复调度。
+前台调试时执行 `"$PYTHON" -Bu dashboard.py`，按 Ctrl+C 停止。长期运行时使用下面的后台命令。只启动一个实例，避免重复调度。若监听端口已被占用，程序会提示停止已有实例或更换 `PORT` 并退出，不会启动额外的后台扫描线程。
 
 ```bash
 HOST=127.0.0.1 PORT=8096 nohup "$PYTHON" -Bu dashboard.py >> dashboard.log 2>&1 </dev/null &
