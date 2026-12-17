@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from http.client import IncompleteRead
 from tempfile import NamedTemporaryFile
 from contextlib import closing
 from datetime import date, datetime, timezone
@@ -69,7 +70,7 @@ def api_get(path, params=None):
                 raise RuntimeError(f'API 网络请求失败: {error}') from error
             error.close()
             retry_error = error
-        except (URLError, TimeoutError, ConnectionError) as error:
+        except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
             if attempt + 1 == API_MAX_ATTEMPTS:
                 raise RuntimeError(f'API 网络请求失败: {error}') from error
             retry_error = error

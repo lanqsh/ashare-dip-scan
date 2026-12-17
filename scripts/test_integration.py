@@ -6,7 +6,7 @@ import json
 import unittest
 from contextlib import closing
 from datetime import datetime, timedelta
-from http.client import RemoteDisconnected
+from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -324,6 +324,57 @@ class UpstreamContractTests(unittest.TestCase):
              patch.object(scan.time, 'sleep'):
             with self.assertRaisesRegex(RuntimeError, 'API 网络请求失败: connection closed'):
                 scan.api_get('/fixture')
+        self.assertEqual(urlopen.call_count, scan.API_MAX_ATTEMPTS)
+
+    def test_api_get_retries_truncated_response(self):
+        broken = unittest.mock.MagicMock()
+        broken.__enter__.return_value.read.side_effect = IncompleteRead(b'partial', 100)
+        response = io.BytesIO(json.dumps({'code': 0, 'data': {'item': [1]}}).encode())
+        with patch.dict('os.environ', {'API_KEY': 'fixture'}), \
+             patch.object(scan, 'urlopen', side_effect=[broken, response]) as urlopen, \
+             patch.object(scan.time, 'sleep') as sleep:
+            self.assertEqual(scan.api_get('/fixture')[0], {'item': [1]})
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(1)
+        broken.__exit__.assert_called_once()
+
+    def test_truncated_stock_response_does_not_abort_snapshot_or_cache_partial_data(self):
+        from datetime import date
+        rows = [[(date(2025, 1, 1) + timedelta(days=offset)).isoformat(), 10, 10, 11, 9, 100]
+                for offset in range(260)]
+        broken = unittest.mock.MagicMock()
+        broken.__enter__.return_value.read.side_effect = IncompleteRead(b'partial', 100)
+        with TemporaryDirectory() as folder, \
+             patch.dict('os.environ', {'API_KEY': 'fixture'}), \
+             patch.object(scan, 'urlopen', return_value=broken) as urlopen, \
+             patch.object(scan.time, 'sleep') as sleep, \
+             self.assertLogs(level='WARNING'):
+            cached = scan.cached_loader(Path(folder), False)
+
+            def loader(code, day, sources):
+                if code == 'sz000630':
+                    return cached(code, day, sources)
+                return rows
+
+            result = scan.snapshot(rows[-1][0], {'sz000630': 'stock'}, loader, workers=1)
+            self.assertNotIn('sz000630', result['daily'])
+            self.assertIn('IncompleteRead', result['errors']['sz000630'])
+            self.assertFalse((Path(folder) / rows[-1][0] / 'sz000630.day.json').exists())
+        self.assertEqual(urlopen.call_count, scan.API_MAX_ATTEMPTS)
+        self.assertEqual(sleep.call_count, scan.API_MAX_ATTEMPTS - 1)
+
+    def test_truncated_benchmark_response_still_fails_snapshot(self):
+        broken = unittest.mock.MagicMock()
+        broken.__enter__.return_value.read.side_effect = IncompleteRead(b'partial', 100)
+        with TemporaryDirectory() as folder, \
+             patch.dict('os.environ', {'API_KEY': 'fixture'}), \
+             patch.object(scan, 'urlopen', return_value=broken) as urlopen, \
+             patch.object(scan.time, 'sleep'), \
+             self.assertLogs(level='WARNING'):
+            with self.assertRaisesRegex(ValueError, '沪深300基准不可用') as raised:
+                scan.snapshot('2026-12-11', {}, scan.cached_loader(Path(folder), False))
+        self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+        self.assertIsInstance(raised.exception.__cause__.__cause__, IncompleteRead)
         self.assertEqual(urlopen.call_count, scan.API_MAX_ATTEMPTS)
 
     def test_timestamp_formatter_prefixes_stack_trace_lines(self):
