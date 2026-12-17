@@ -56,6 +56,54 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(api.call_args.args[0], '/api/a-share/prices/historical')
         self.assertEqual(sources['sh000000/day'], 'fixture')
 
+    def test_weekly_fetch_excludes_old_invalid_bar_but_keeps_current_week(self):
+        from datetime import datetime, timezone
+        start = date(2022, 1, 7)
+        dates = [start + timedelta(weeks=index) for index in range(202)]
+        dates.append(dates[-1] + timedelta(days=5))
+
+        def item(day, volume):
+            stamp = int(datetime.combine(day, datetime.min.time(), timezone.utc).timestamp() * 1000)
+            return dict(date_ms=stamp, open_price=10, close_price=10,
+                        high_price=11, low_price=9, volume=volume)
+
+        data = {'item': [{'thscode': '600000.SH', 'item': [
+            item(day, 0 if index == 0 else 100) for index, day in enumerate(dates)
+        ]}]}
+        with patch.object(scan, 'api_get', return_value=(data, 'fixture')):
+            result = scan.fetch('sh600000', dates[-1].isoformat(), {}, 'week')
+
+        self.assertEqual(len(result), 201)
+        self.assertEqual(result[0][0], dates[-201].isoformat())
+        self.assertEqual(result[-1][0], dates[-1].isoformat())
+        self.assertEqual(len(result[:-1]), 200)
+
+    def test_weekly_fetch_rejects_invalid_bar_in_required_window(self):
+        from datetime import datetime, timezone
+        start = date(2022, 1, 7)
+        dates = [start + timedelta(weeks=index) for index in range(202)]
+        items = [dict(date_ms=int(datetime.combine(day, datetime.min.time(), timezone.utc).timestamp() * 1000),
+                      open_price=10, close_price=10, high_price=11, low_price=9,
+                      volume=0 if index == 2 else 100)
+                 for index, day in enumerate(dates)]
+        data = {'item': [{'thscode': '600000.SH', 'item': items}]}
+        with patch.object(scan, 'api_get', return_value=(data, 'fixture')):
+            with self.assertRaisesRegex(ValueError, '行情无效.*volume=0.0'):
+                scan.fetch('sh600000', dates[-1].isoformat(), {}, 'week')
+
+    def test_weekly_fetch_rejects_out_of_order_old_rows(self):
+        from datetime import datetime, timezone
+        start = date(2022, 1, 7)
+        dates = [start + timedelta(weeks=index) for index in range(203)]
+        dates[0], dates[1] = dates[1], dates[0]
+        items = [dict(date_ms=int(datetime.combine(day, datetime.min.time(), timezone.utc).timestamp() * 1000),
+                      open_price=10, close_price=10, high_price=11, low_price=9, volume=100)
+                 for day in dates]
+        data = {'item': [{'thscode': '600000.SH', 'item': items}]}
+        with patch.object(scan, 'api_get', return_value=(data, 'fixture')):
+            with self.assertRaisesRegex(ValueError, '周线日期顺序无效'):
+                scan.fetch('sh600000', dates[-1].isoformat(), {}, 'week')
+
     def test_replay(self):
         day = self.rows[-1][0]
         with TemporaryDirectory() as folder:

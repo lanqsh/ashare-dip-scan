@@ -170,6 +170,9 @@ def fetch(code, day, sources, period='day', *, before=None):
         rows = [row for index, row in enumerate(rows)
                 if index == len(rows)-1 or date.fromisoformat(row[0]).isocalendar()[:2] !=
                 date.fromisoformat(rows[index+1][0]).isocalendar()[:2]]
+        if any(left[0] >= right[0] for left, right in zip(rows, rows[1:])):
+            raise ValueError('周线日期顺序无效')
+        rows = rows[-201:]
     if before and period == 'day':
         rows = [row for row in rows if row[0] < before]
     target = rows[-1][0] if before and period == 'week' and rows else day
@@ -186,7 +189,10 @@ def validate(rows, day, minimum):
         date.fromisoformat(stamp)
         if not (stamp > previous and 0 < low <= min(opening, close) <= max(opening, close) <= high
                 and math.isfinite(high) and math.isfinite(volume) and volume > 0):
-            raise ValueError(f'{stamp} 行情无效')
+            raise ValueError(
+                f'{stamp} 行情无效: previous={previous!r}, open={opening}, close={close}, '
+                f'high={high}, low={low}, volume={volume}'
+            )
         previous = stamp
     return rows
 
