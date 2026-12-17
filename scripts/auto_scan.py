@@ -49,7 +49,7 @@ def init_candidate_pool(day):
             if data['net_profit'] <= 0:
                 stats['亏损'] += 1
                 continue
-            if data['float_cap'] <= 100_000_000_000:
+            if data['float_cap'] <= 50_000_000_000:
                 stats['市值不符'] += 1
                 continue
 

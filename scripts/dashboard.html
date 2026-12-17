@@ -28,7 +28,7 @@ function row(parent,values){const line=el(parent).insertRow();for(const value of
 function render(){
  if(!board)return
  const mode=el('mode').value, ranks=['A右','A左','B','C','待核']
- const stocks=board.stocks.filter(item=>item.net_profit>0&&item.float_cap>1e11&&item.pe_ttm>0&&item.pe_ttm<50).sort((left,right)=>left.rank-right.rank).slice(0,3)
+ const stocks=board.stocks.filter(item=>item.net_profit>0&&item.float_cap>5e10&&item.pe_ttm>0&&item.pe_ttm<50).sort((left,right)=>left.rank-right.rank).slice(0,3)
  const visible=stocks.filter(item=>(item.name+item.code).includes(el('query').value.trim()))
  el('metric').textContent=`优选 ${stocks.length} · A/B ${stocks.filter(item=>ranks.slice(0,3).includes(item[mode].status)).length} · 观察 ${stocks.filter(item=>item[mode].status==='C').length} · 待核 ${stocks.filter(item=>item[mode].status==='待核').length}`
  el('stocks').replaceChildren();el('detail').hidden=true;revision++
