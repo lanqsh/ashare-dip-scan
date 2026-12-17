@@ -19,6 +19,7 @@ from pathlib import Path
 from statistics import mean
 
 import xlrd
+import exchange_calendars as calendars
 
 from indicators import analyze, grade, relative, trend
 from outcomes import summarize
@@ -58,7 +59,11 @@ API_BASE = os.getenv('FINANCIAL_API_BASE', 'https://fuyao.aicubes.cn').rstrip('/
 
 def constituents(day):
     pool = {}
-    expected_date = date.fromisoformat(day).strftime('%Y%m%d')
+    expected_date = date.fromisoformat(day)
+    calendar = calendars.get_calendar('XSHG')
+    session = calendar.date_to_session(day, direction='previous')
+    previous = calendar.previous_session(session) if session.date() == expected_date else session
+    valid_dates = {expected_date.strftime('%Y%m%d'), previous.strftime('%Y%m%d')}
     exchanges = {'上海证券交易所': 'sh', '深圳证券交易所': 'sz', '北京证券交易所': 'bj'}
     base = 'https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons'
     for index in ('000510', '000300', '931068'):
@@ -70,14 +75,22 @@ def constituents(day):
             raise RuntimeError(f'{index} 指数成分股下载或解析失败: {error}') from error
         if sheet.nrows <= 1:
             raise ValueError(f'{index} 指数成分股为空')
+        file_date = str(sheet.cell_value(1, 0))
+        if file_date not in valid_dates:
+            raise ValueError(f'{index} 成分日期不符：行情日 {day}，名单日期 {file_date}；只接受行情日或上一交易日')
         for pos in range(1, sheet.nrows):
             row = sheet.row_values(pos)
-            if len(row) < 8 or str(row[0]) != expected_date or row[1] != index:
-                raise ValueError(f'{index} 成分日期或代码不符，请提供当日名单')
+            if len(row) < 8 or str(row[0]) != file_date or row[1] != index:
+                raise ValueError(f'{index} 成分日期或代码不一致，行 {pos + 1}')
             code, name, exchange = row[4], row[5], row[7]
             if not isinstance(code, str) or not re.fullmatch(r'[0-9]{6}', code) or exchange not in exchanges:
                 raise ValueError(f'{index} 成分股代码或交易所无效: {code} {exchange}')
             pool[exchanges[exchange] + code] = name or code
+        if file_date != expected_date.strftime('%Y%m%d'):
+            logging.warning('%s 使用上一交易日成分股：名单日期 %s，行情日 %s；成分可能已变化',
+                            index, file_date, day)
+        else:
+            logging.info('%s 成分股名单日期 %s，行情日 %s', index, file_date, day)
     return pool
 
 

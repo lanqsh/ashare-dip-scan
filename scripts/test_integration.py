@@ -239,6 +239,7 @@ class UpstreamContractTests(unittest.TestCase):
         row = ['20261211', '000510', 'index', 'index', '600000', 'stock', 'stock', '上海证券交易所']
         sheet = unittest.mock.Mock(nrows=2)
         sheet.row_values.side_effect = lambda _: row
+        sheet.cell_value.side_effect = lambda pos, col: row[col]
         workbook = unittest.mock.Mock()
         workbook.sheet_by_index.return_value = sheet
         def open_workbook(file_contents):
@@ -260,16 +261,43 @@ class UpstreamContractTests(unittest.TestCase):
 
     def test_constituents_reject_stale_or_empty_index(self):
         sheet = unittest.mock.Mock(nrows=2)
-        sheet.row_values.return_value = ['20261210', '000510', '', '', '600000', 'stock', '', '上海证券交易所']
+        row = ['20261209', '000510', '', '', '600000', 'stock', '', '上海证券交易所']
+        sheet.row_values.return_value = row
+        sheet.cell_value.side_effect = lambda pos, col: row[col]
         workbook = unittest.mock.Mock()
         workbook.sheet_by_index.return_value = sheet
         with patch.object(scan, 'urlopen', side_effect=lambda *args, **kwargs: io.BytesIO(b'xls')), \
              patch.object(scan.xlrd, 'open_workbook', return_value=workbook):
-            with self.assertRaisesRegex(ValueError, '日期或代码不符'):
+            with self.assertRaisesRegex(ValueError, '成分日期不符'):
+                scan.constituents('2026-12-11')
+            row[0] = '20261214'
+            with self.assertRaisesRegex(ValueError, '成分日期不符'):
+                scan.constituents('2026-12-11')
+            row[0], row[1] = '20261210', '999999'
+            with self.assertRaisesRegex(ValueError, '日期或代码不一致'):
                 scan.constituents('2026-12-11')
             sheet.nrows = 1
             with self.assertRaisesRegex(ValueError, '成分股为空'):
                 scan.constituents('2026-12-11')
+
+    def test_constituents_accept_previous_session_and_warn(self):
+        row = ['20261211', '000510', '', '', '600000', 'stock', '', '上海证券交易所']
+        sheet = unittest.mock.Mock(nrows=2)
+        sheet.row_values.side_effect = lambda _: row
+        sheet.cell_value.side_effect = lambda pos, col: row[col]
+        workbook = unittest.mock.Mock()
+        workbook.sheet_by_index.return_value = sheet
+        def open_workbook(file_contents):
+            row[1] = file_contents.decode()
+            return workbook
+        def open_url(url, timeout):
+            return io.BytesIO(url.split('/')[-1][:6].encode())
+        with patch.object(scan, 'urlopen', side_effect=open_url), \
+             patch.object(scan.xlrd, 'open_workbook', side_effect=open_workbook), \
+             self.assertLogs(level='WARNING') as logs:
+            self.assertEqual(scan.constituents('2026-12-14'), {'sh600000': 'stock'})
+        self.assertEqual(len(logs.output), 3)
+        self.assertTrue(all('20261211' in line and '2026-12-14' in line for line in logs.output))
 
 
 if __name__ == '__main__':
