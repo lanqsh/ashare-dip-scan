@@ -22,9 +22,6 @@ from indicators import analyze, grade, relative, trend
 from outcomes import summarize
 
 
-API_BASE = os.getenv('FINANCIAL_API_BASE', 'https://fuyao.aicubes.cn').rstrip('/')
-
-
 def api_get(path, params=None):
     key = os.getenv('API_KEY') or os.getenv('FINANCIAL_API_KEY')
     if not key:
@@ -54,6 +51,7 @@ def _load_dotenv():
 
 
 _load_dotenv()
+API_BASE = os.getenv('FINANCIAL_API_BASE', 'https://fuyao.aicubes.cn').rstrip('/')
 
 
 def constituents(day):

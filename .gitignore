@@ -6,6 +6,7 @@ pool.json
 leaders.json
 review.json
 reviews/
+.vscode/
 
 # Scan results and dashboard state
 quotes/

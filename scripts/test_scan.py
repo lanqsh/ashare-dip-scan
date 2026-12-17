@@ -45,14 +45,16 @@ class ScanTests(unittest.TestCase):
         self.assertIsNone(scan.research({}, 100)['liquid'])
         self.assertTrue(scan.research(dict(source=['fixture'], amount20=100), 100)['liquid'])
 
-    def test_fallback(self):
-        backup = json.dumps({'data': {'code': '000000', 'klines': ['2026-12-11,2,2,2,2,100']}})
-        for primary in (None, {'day': [['2026-12-10', 1, 1, 1, 1, 100]]}):
-            sources = {}
-            main = json.dumps({'data': {'sh000000': primary}})
-            with patch.object(scan, 'download', side_effect=[main, backup]):
-                self.assertEqual(scan.fetch('sh000000', '2026-12-11', sources)[0][2], 2)
-                self.assertIn('eastmoney', sources['sh000000/day'])
+    def test_fetch_historical(self):
+        from datetime import datetime, timezone
+        stamp = int(datetime(2026, 12, 11, tzinfo=timezone.utc).timestamp() * 1000)
+        data = {'item': [dict(date_ms=stamp, open_price=2, close_price=2,
+                              high_price=2, low_price=2, volume=100)]}
+        sources = {}
+        with patch.object(scan, 'api_get', return_value=(data, 'fixture')) as api:
+            self.assertEqual(scan.fetch('sh000000', '2026-12-11', sources)[0][2], 2)
+        self.assertEqual(api.call_args.args[0], '/api/a-share/prices/historical')
+        self.assertEqual(sources['sh000000/day'], 'fixture')
 
     def test_replay(self):
         day = self.rows[-1][0]

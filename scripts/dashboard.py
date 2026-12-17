@@ -40,10 +40,10 @@ def shortlist(records):
     ranks = {'A右': 0, 'A左': 1, 'B': 2, 'C': 3}
     qualified = []
     for code, item in records.items():
-        profit, cap = item.get('net_profit'), item.get('float_cap')
-        if not all(type(value) in (int, float) and math.isfinite(value) for value in (profit, cap)):
+        profit, cap, pe = item.get('net_profit'), item.get('float_cap'), item.get('pe_ttm')
+        if not all(type(value) in (int, float) and math.isfinite(value) for value in (profit, cap, pe)):
             continue
-        if profit <= 0 or cap <= 50_000_000_000:
+        if profit <= 0 or cap <= 50_000_000_000 or not 0 < pe < 50:
             continue
         signal = item['baseline']
         pending = signal['status'] == '待核'
@@ -62,9 +62,7 @@ def financials(code, market_day, day):
         quote = next(item for item in price_data.get('item', []) if item['thscode'] == thscode)
         if not quote.get('last_price') or not quote.get('prev_price'):
             raise ValueError('行情缺失')
-        quote_data, _ = scan.api_get('/api/a-share/prices/snapshot', {'thscodes': thscode})
-        quote = next(item for item in quote_data.get('item', []) if item['thscode'] == thscode)
-        quote_date = datetime.fromtimestamp(quote_data['timestamp']/1000, BEIJING).date().isoformat()
+        quote_date = datetime.fromtimestamp(price_data['timestamp']/1000, BEIJING).date().isoformat()
         if quote_date < market_day:
             raise ValueError(f'行情过期: {quote_date}')
         cap_data, _ = scan.api_get('/api/a-share/auction/snapshot', {'thscodes': thscode, 'stage': 'final'})
@@ -98,6 +96,18 @@ def financials(code, market_day, day):
     return dict(net_profit=profit, float_cap=cap, period=period, disclosed=disclosed)
 
 
+def valuation(code, market_day):
+    thscode = code[2:] + {'sh': '.SH', 'sz': '.SZ', 'bj': '.BJ'}[code[:2]]
+    data, _ = scan.api_get('/api/a-share/valuations/snapshot', {'thscodes': thscode})
+    timestamp = data.get('timestamp')
+    if not timestamp or datetime.fromtimestamp(timestamp/1000, BEIJING).date().isoformat() < market_day:
+        raise ValueError('估值数据缺失或过期')
+    item = next((row for row in data.get('item', []) if row['thscode'] == thscode), None)
+    if item is None:
+        raise ValueError('估值数据缺失')
+    return item.get('pe_ttm')
+
+
 def publish(day, report, daily):
     selected = []
     candidates = {code: item for code, item in report['records'].items()
@@ -106,7 +116,8 @@ def publish(day, report, daily):
     failures = 0
     for code, item in candidates.items():
         try:
-            verified[code] = dict(item, **financials(code, report['day'], day))
+            verified[code] = dict(item, **financials(code, report['day'], day),
+                                  pe_ttm=valuation(code, report['day']))
         except Exception:
             logging.exception('Financials %s', code)
             failures += 1

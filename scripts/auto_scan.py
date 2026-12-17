@@ -5,10 +5,10 @@ import time
 import logging
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
-from pathlib import Path
 from argparse import Namespace
 import exchange_calendars as calendars
 import scan
+import dashboard
 from dashboard import financials, connect
 
 BEIJING = timezone(timedelta(hours=8))
@@ -63,6 +63,10 @@ def init_candidate_pool(day):
             sys.stdout.flush()
             time.sleep(1)
 
+    attempted = len(pool) - stats['科创板'] - stats['创业板']
+    if attempted and stats['失败'] == attempted:
+        raise ValueError('全部候选池财务数据不可用')
+
     with closing(connect()) as db:
         db.execute('CREATE TABLE IF NOT EXISTS candidate_pool(code TEXT PRIMARY KEY, name TEXT, data TEXT, updated TEXT)')
         for code, data in candidates.items():
@@ -81,16 +85,17 @@ def scan_pool(market_day):
     pool = {code: name for code, name in rows}
     logging.info(f'扫描候选池 {len(pool)} 只股票')
 
-    loader = scan.cached_loader(Path.home()/'.gridweaver'/'ashare-dip'/'quotes', False)
+    cached = scan.cached_loader(dashboard.ROOT/'quotes', False)
 
-    for code in pool:
+    def loader(code, day, sources, period='day'):
         rate_limit(f'quote_{code}', 1)
+        return cached(code, day, sources, period)
 
     raw = scan.snapshot(market_day, pool, loader, workers=1)
     args = Namespace(day=market_day, atr=1.5, buy=0, sell=0, min_amount=0)
     report = scan.screen(raw, {}, args, True, loader)
 
-    output_dir = Path.home()/'.gridweaver'/'ashare-dip'/'pool'
+    output_dir = dashboard.ROOT/'pool'
     output_dir.mkdir(parents=True, exist_ok=True)
     scan.write_json(output_dir/f'{market_day}.json', report)
 
@@ -116,11 +121,21 @@ def main():
         stamp = calendar.previous_session(stamp)
     market_day = str(stamp.date())
 
-    if not exists:
+    while not exists:
         logging.info('候选池未建立，启动初始化')
-        init_candidate_pool(market_day)
-        return
-
+        try:
+            init_candidate_pool(market_day)
+        except Exception:
+            logging.exception('候选池初始化失败，60 秒后重试')
+            time.sleep(60)
+            now = datetime.now(BEIJING)
+            day = now.date().isoformat()
+            stamp = calendar.date_to_session(day, direction='previous')
+            if str(stamp.date()) == day and now.hour < 16:
+                stamp = calendar.previous_session(stamp)
+            market_day = str(stamp.date())
+        else:
+            exists = True
     logging.info('候选池已存在，启动定时扫描 (15:00-09:00 每分钟)')
     last_scan = None
 
