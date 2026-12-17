@@ -24,11 +24,12 @@
 
 ## Linux 手动部署
 
-准备 Git、curl、Python 3.12 和 venv，使用对项目目录有写权限的普通用户。服务器需要能够访问中证指数、腾讯行情和东方财富。首次从仓库部署时执行以下命令。
+准备 Git、Python 3.12 和 venv，使用对项目目录有写权限、且能访问 Financial API 的普通用户。还需在仓库根目录创建 `.env` 并配置 `API_KEY`（可选配置 `FINANCIAL_API_BASE`，默认 `https://fuyao.aicubes.cn`）。首次从仓库部署时执行以下命令。
 
 ```bash
 git clone '<仓库地址>' ashare-dip-scan
 cd ashare-dip-scan
+printf 'API_KEY=<你的 API key>\n' > .env
 python3.12 -m venv venv
 ./venv/bin/python -m pip install -r requirements.txt
 cd scripts

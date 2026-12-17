@@ -56,31 +56,46 @@ def shortlist(records):
 
 
 def financials(code, market_day, day):
-    number = code[2:]
-    time.sleep(0.5)
-    fields = scan.download(f'https://qt.gtimg.cn/q={code}').split(b'~')
-    if fields[2].decode() != number:
-        raise ValueError('股票代码不匹配')
-    quote_date = fields[30][:8].decode()
-    if quote_date < market_day.replace('-', ''):
-        raise ValueError(f'行情过期: {quote_date}')
-    cap = float(fields[44])*100_000_000
-
-    url = ('https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_DMSK_FN_INCOME'
-           '&columns=SECURITY_CODE,REPORT_DATE,NOTICE_DATE,PARENT_NETPROFIT'
-           f'&filter=%28SECURITY_CODE%3D%22{number}%22%29&sortColumns=REPORT_DATE&sortTypes=-1&pageSize=5')
+    thscode = code[2:] + {'sh': '.SH', 'sz': '.SZ', 'bj': '.BJ'}[code[:2]]
     try:
-        reports = json.loads(scan.download(url))['result']['data']
-        latest = max((row for row in reports if row['SECURITY_CODE'] == number and
-                      row['REPORT_DATE'][:10] <= row['NOTICE_DATE'][:10] <= day), key=lambda row: row['REPORT_DATE'])
-        profit = float(latest['PARENT_NETPROFIT'])
-    except Exception:
-        time.sleep(30)
-        raise ValueError('财务数据获取失败')
+        price_data, _ = scan.api_get('/api/a-share/prices/snapshot', {'thscodes': thscode})
+        quote = next(item for item in price_data.get('item', []) if item['thscode'] == thscode)
+        if not quote.get('last_price') or not quote.get('prev_price'):
+            raise ValueError('行情缺失')
+        quote_data, _ = scan.api_get('/api/a-share/prices/snapshot', {'thscodes': thscode})
+        quote = next(item for item in quote_data.get('item', []) if item['thscode'] == thscode)
+        quote_date = datetime.fromtimestamp(quote_data['timestamp']/1000, BEIJING).date().isoformat()
+        if quote_date < market_day:
+            raise ValueError(f'行情过期: {quote_date}')
+        cap_data, _ = scan.api_get('/api/a-share/auction/snapshot', {'thscodes': thscode, 'stage': 'final'})
+        auction_item = next(item for item in cap_data.get('item', []) if item['thscode'] == thscode)
+        cap = float(auction_item['float_market_cap'])
+        finance_data, _ = scan.api_get('/api/a-share/financials/income-statements',
+                                       {'thscode': thscode, 'period': 'quarterly', 'limit': '20'})
+        reports = [row for row in finance_data.get('item', [])
+                   if row.get('period_end_ms') and row['period_end_ms'] <= int(datetime.fromisoformat(day).replace(tzinfo=BEIJING).timestamp()*1000)
+                   and datetime.fromtimestamp(row['report_date_ms']/1000, BEIJING).date().isoformat() <= day]
+        reports.sort(key=lambda row: row['period_end_ms'])
+        latest = reports[-1]
+        latest_year = datetime.fromtimestamp(latest['period_end_ms']/1000, BEIJING).date().year
+        annual = next((row for row in reversed(reports)
+                       if datetime.fromtimestamp(row['period_end_ms']/1000, BEIJING).date().year == latest_year
+                       and datetime.fromtimestamp(row['period_end_ms']/1000, BEIJING).date().month == 12), None)
+        year_rows = [row for row in reports
+                     if datetime.fromtimestamp(row['period_end_ms']/1000, BEIJING).date().year == latest_year]
+        if annual:
+            cumulative_profit = float(annual['parent_holder_net_profit'])
+        else:
+            cumulative_profit = sum(float(row['parent_holder_net_profit']) for row in year_rows)
+        profit = cumulative_profit
+    except Exception as error:
+        raise ValueError('财务或行情数据获取失败') from error
 
     if not all(math.isfinite(value) for value in (profit, cap)) or cap <= 0:
         raise ValueError('财务数据无效')
-    return dict(net_profit=profit, float_cap=cap, period=latest['REPORT_DATE'][:10], disclosed=latest['NOTICE_DATE'][:10])
+    period = datetime.fromtimestamp(latest['period_end_ms']/1000, BEIJING).date().isoformat()
+    disclosed = datetime.fromtimestamp(latest['report_date_ms']/1000, BEIJING).date().isoformat()
+    return dict(net_profit=profit, float_cap=cap, period=period, disclosed=disclosed)
 
 
 def publish(day, report, daily):

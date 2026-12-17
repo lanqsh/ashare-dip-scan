@@ -4,8 +4,12 @@ import logging
 import math
 import re
 import sqlite3
-import subprocess
+import os
 import time
+from datetime import timedelta
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from tempfile import NamedTemporaryFile
@@ -18,54 +22,87 @@ from indicators import analyze, grade, relative, trend
 from outcomes import summarize
 
 
-def download(url):
-    command = ['curl', '-fsSL', '--max-time', '20', '--retry', '1', url]
+API_BASE = os.getenv('FINANCIAL_API_BASE', 'https://fuyao.aicubes.cn').rstrip('/')
+
+
+def api_get(path, params=None):
+    key = os.getenv('API_KEY') or os.getenv('FINANCIAL_API_KEY')
+    if not key:
+        raise RuntimeError('请在 .env 中配置 API_KEY')
+    query = '?' + urlencode(params) if params else ''
+    url = f'{API_BASE}{path}{query}'
+    request = Request(url, headers={'X-api-key': key, 'Accept': 'application/json'})
     try:
-        return subprocess.check_output(command)
-    except subprocess.CalledProcessError as error:
-        if error.returncode not in (18, 52, 56):
-            raise
-        return subprocess.check_output(command)
+        with urlopen(request, timeout=30) as response:
+            payload = json.loads(response.read())
+    except (HTTPError, URLError, TimeoutError) as error:
+        raise RuntimeError(f'API 网络请求失败: {error}') from error
+    if payload.get('code') != 0:
+        raise ValueError(f"API 请求失败: {payload.get('code')} {payload.get('message')}")
+    return payload.get('data'), url
+
+
+def _load_dotenv():
+    path = Path(__file__).resolve().parent.parent/'.env'
+    if path.exists():
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
+            line = line.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            name, value = line.split('=', 1)
+            os.environ.setdefault(name.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
 
 
 def constituents(day):
-    import xlrd
     pool = {}
-    for index in ('000510', '000300', '931068'):
-        url = f'https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile/cons/{index}cons.xls'
-        sheet = xlrd.open_workbook(file_contents=download(url)).sheet_by_index(0)
-        for pos in range(1, sheet.nrows):
-            row = sheet.row_values(pos)
-            if str(row[0]) != day.replace('-', '') or row[1] != index:
-                raise ValueError(f'{index} 成分日期或代码不符，请提供当日名单')
-            prefix = {'上海证券交易所': 'sh', '深圳证券交易所': 'sz', '北京证券交易所': 'bj'}[row[7]]
-            pool[prefix+row[4]] = row[5]
+    for index in ('000510.SH', '000300.SH', '931068.SH'):
+        data, _ = api_get('/api/a-share-index/constituents/ths-stock-list', {'thscode': index})
+        for item in data.get('item', []):
+            code = thscode_to_code(item['thscode'])
+            pool[code] = item.get('name') or code
+    if not pool:
+        raise ValueError('API 未返回指数成分股')
     return pool
+
+
+def thscode_to_code(thscode):
+    ticker, exchange = thscode.split('.')
+    return {'SH': 'sh', 'SZ': 'sz', 'BJ': 'bj'}[exchange.upper()] + ticker
 
 
 def fetch(code, day, sources, period='day', *, before=None):
     if not re.fullmatch(r'(sh|sz|bj)[0-9]{6}', code):
         raise ValueError(code)
-    time.sleep(0.1)
-    url = f'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={code},{period},,,260,qfq'
-    def parse(raw):
-        if before:
-            raw = [row for row in raw if row[0] < before]
-            if period == 'week' and raw and raw[-1][0] != day:
-                return validate([[row[0], *map(float, row[1:6])] for row in raw], raw[-1][0], 1)
-        return validate([[row[0], *map(float, row[1:6])] for row in raw], day, 1)
-    try:
-        data = json.loads(download(url))['data'][code]
-        rows = parse(data.get('qfq'+period) or data[period])
-    except (KeyError, IndexError, AttributeError, ValueError, TypeError, subprocess.CalledProcessError):
-        market = 1 if code.startswith('sh') else 0
-        interval = 101 if period == 'day' else 102
-        url = (f'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid={market}.{code[2:]}'
-               f'&klt={interval}&fqt=1&end=20500101&lmt=260&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57')
-        data = json.loads(download(url))['data']
-        if data['code'] != code[2:]:
-            raise ValueError('代码不符')
-        rows = parse([line.split(',') for line in data['klines']])
+    interval = {'day': '1d', 'week': '1w'}.get(period)
+    if interval is None:
+        raise ValueError(f'不支持的行情周期: {period}')
+    shanghai = timezone(timedelta(hours=8))
+    start = int(datetime.combine(date.fromisoformat(day) - timedelta(days=3650 if interval == '1w' else 500), datetime.min.time(), shanghai).timestamp()*1000)
+    end = int(datetime.combine(date.fromisoformat(day) + timedelta(days=1), datetime.min.time(), shanghai).timestamp()*1000)
+    thscode = code[2:] + { 'sh': '.SH', 'sz': '.SZ', 'bj': '.BJ' }[code[:2]]
+    if period == 'week':
+        data, url = api_get('/api/a-share/prices/historical-batch',
+                            {'thscodes': thscode, 'interval': interval, 'start': start, 'end': end, 'adjust': 'forward'})
+        groups = data.get('item', [])
+        raw = next((group.get('item', []) for group in groups if group.get('thscode') == thscode), [])
+    else:
+        data, url = api_get('/api/a-share/prices/historical',
+                            {'thscode': thscode, 'interval': interval, 'start': start, 'end': end, 'adjust': 'forward'})
+        raw = data.get('item', [])
+    rows = [[datetime.fromtimestamp(item['date_ms']/1000, timezone(timedelta(hours=8))).date().isoformat(),
+             float(item['open_price']), float(item['close_price']), float(item['high_price']),
+             float(item['low_price']), float(item['volume'])] for item in raw]
+    if interval == '1w':
+        rows = [row for index, row in enumerate(rows)
+                if index == len(rows)-1 or date.fromisoformat(row[0]).isocalendar()[:2] !=
+                date.fromisoformat(rows[index+1][0]).isocalendar()[:2]]
+    if before and period == 'day':
+        rows = [row for row in rows if row[0] < before]
+    target = rows[-1][0] if before and period == 'week' and rows else day
+    rows = validate(rows, target, 1)
     sources[code+'/'+period] = url
     return rows
 
@@ -119,7 +156,7 @@ def snapshot(day, pool, loader=None, workers=3):
     def collect(code):
         try:
             return load(code, day, result['sources'])
-        except (KeyError, IndexError, AttributeError, ValueError, TypeError, subprocess.CalledProcessError) as error:
+        except (KeyError, IndexError, AttributeError, ValueError, TypeError, RuntimeError) as error:
             if code == 'sh000300':
                 raise ValueError('沪深300基准不可用') from error
             result['errors'][code] = str(error)
@@ -202,7 +239,7 @@ def screen(raw, review, args, online=False, loader=None):
                 if (date.fromisoformat(day)-date.fromisoformat(weeks[-1][0])).days > 10:
                     raise ValueError('周线过期')
                 data['weekly'] = 100*(price/mean(row[2] for row in weeks[-200:])-1)
-            except (KeyError, ValueError, IndexError, AttributeError, TypeError, subprocess.CalledProcessError) as error:
+            except (KeyError, ValueError, IndexError, AttributeError, TypeError, RuntimeError) as error:
                 errors[code+'/week'] = str(error)
         records[code] = dict(name=name, **data, baseline=evaluate(False), dynamic=evaluate(True), review=checks)
     if not records:
