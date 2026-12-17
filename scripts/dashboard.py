@@ -43,7 +43,7 @@ def shortlist(records):
         profit, cap = item.get('net_profit'), item.get('float_cap')
         if not all(type(value) in (int, float) and math.isfinite(value) for value in (profit, cap)):
             continue
-        if profit <= 0 or cap <= 100_000_000_000:
+        if profit <= 0 or cap <= 50_000_000_000:
             continue
         signal = item['baseline']
         pending = signal['status'] == '待核'
