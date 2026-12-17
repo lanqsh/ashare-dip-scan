@@ -167,7 +167,7 @@ def cached_loader(folder, refresh):
                 sources[key] = saved['source']
                 return rows
             except (ValueError, TypeError, KeyError, IndexError):
-                pass
+                logging.warning('行情缓存无效，重新获取: %s', path, exc_info=True)
         rows = fetch(code, day, sources, period)
         if len(rows) >= minimum:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -185,6 +185,7 @@ def snapshot(day, pool, loader=None, workers=3):
         except (KeyError, IndexError, AttributeError, ValueError, TypeError, RuntimeError) as error:
             if code == 'sh000300':
                 raise ValueError('沪深300基准不可用') from error
+            logging.warning('日线获取失败 %s 行情日 %s', code, day, exc_info=True)
             result['errors'][code] = str(error)
     result['daily']['sh000300'] = validate(collect('sh000300'), day, 252)
     codes = ['sh000852', *pool]
@@ -222,6 +223,7 @@ def screen(raw, review, args, online=False, loader=None):
     try:
         market['中证1000'] = trend(validate(daily['sh000852'], day, 200))
     except (KeyError, ValueError) as error:
+        logging.warning('中证1000 行情校验失败，行情日 %s', day, exc_info=True)
         errors['sh000852'] = str(error)
     records = {}
     breadth = Counter()
@@ -230,6 +232,8 @@ def screen(raw, review, args, online=False, loader=None):
         try:
             rows = validate(daily[code], day, 252)
         except (KeyError, ValueError, TypeError) as error:
+            if code not in errors:
+                logging.warning('股票日线校验失败 %s 行情日 %s', code, day, exc_info=True)
             errors.setdefault(code, str(error))
             continue
         data = analyze(rows, index, args.atr)
@@ -243,6 +247,7 @@ def screen(raw, review, args, online=False, loader=None):
         if checks.get('clear') is True and checks.get('verified_close') != price:
             checks.pop('clear')
             errors[code] = '收盘价未交叉确认'
+            logging.warning('收盘价未交叉确认 %s 行情日 %s', code, day)
         industry = checks.get('industry')
         if industry:
             try:
@@ -251,6 +256,7 @@ def screen(raw, review, args, online=False, loader=None):
                     raise ValueError('行业交易日不匹配')
                 data.update(industry=industry, sector_rs=relative(sector, index), stock_rs=relative(rows, sector))
             except (KeyError, ValueError, TypeError) as error:
+                logging.warning('行业行情校验失败 %s 行业 %s 行情日 %s', code, industry, day, exc_info=True)
                 errors[code+'/sector'] = str(error)
         def evaluate(dynamic):
             return grade(data, checks, iv, dynamic, args.buy, args.sell)
@@ -266,6 +272,7 @@ def screen(raw, review, args, online=False, loader=None):
                     raise ValueError('周线过期')
                 data['weekly'] = 100*(price/mean(row[2] for row in weeks[-200:])-1)
             except (KeyError, ValueError, IndexError, AttributeError, TypeError, RuntimeError) as error:
+                logging.warning('周线获取或校验失败 %s 行情日 %s', code, day, exc_info=True)
                 errors[code+'/week'] = str(error)
         records[code] = dict(name=name, **data, baseline=evaluate(False), dynamic=evaluate(True), review=checks)
     if not records:

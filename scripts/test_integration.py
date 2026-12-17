@@ -114,6 +114,15 @@ class DashboardIntegrationTests(unittest.TestCase):
         self.assertEqual(data['period'], '2026-09-30')
         self.assertEqual([call.args[0] for call in api.call_args_list].count('/api/a-share/prices/snapshot'), 1)
 
+    def test_financials_identifies_missing_quote_and_api_failure(self):
+        with patch.object(scan, 'api_get', return_value=({'item': []}, 'fixture')):
+            with self.assertRaisesRegex(ValueError, '600000.SH 行情快照.*未返回'):
+                dashboard.financials('sh600000', '2026-12-11', '2026-12-14')
+        with patch.object(scan, 'api_get', side_effect=RuntimeError('API 请求失败: 4001 limit')):
+            with self.assertRaisesRegex(ValueError, '行情快照.*4001 limit') as raised:
+                dashboard.financials('sh600000', '2026-12-11', '2026-12-14')
+        self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+
 
 class CandidatePoolTests(unittest.TestCase):
     def setUp(self):
@@ -185,6 +194,18 @@ class CandidatePoolTests(unittest.TestCase):
             table = db.execute("SELECT name FROM sqlite_master WHERE name='candidate_pool'").fetchone()
         self.assertIsNone(table)
 
+    def test_candidate_failure_logs_cause_and_stock(self):
+        with patch.object(scan, 'constituents', return_value={'sz000630': 'stock'}), \
+             patch.object(scan, 'api_get', side_effect=RuntimeError('API 请求失败: 4001 limit')), \
+             patch.object(auto_scan, 'rate_limit'), patch.object(auto_scan.time, 'sleep'), \
+             self.assertLogs(level='WARNING') as logs:
+            with self.assertRaisesRegex(ValueError, '全部候选池财务数据不可用'):
+                auto_scan.init_candidate_pool('2026-12-11')
+        message = '\n'.join(logs.output)
+        self.assertIn('sz000630', message)
+        self.assertIn('行情快照', message)
+        self.assertIn('RuntimeError: API 请求失败: 4001 limit', message)
+
     def test_initialization_retries_after_failure(self):
         class StopLoop(Exception):
             pass
@@ -224,6 +245,20 @@ class IndicatorBoundaryTests(unittest.TestCase):
 
 
 class UpstreamContractTests(unittest.TestCase):
+    def test_snapshot_logs_individual_loader_failure(self):
+        from datetime import date
+        rows = [[(date(2025, 1, 1) + timedelta(days=offset)).isoformat(), 10, 10, 11, 9, 100]
+                for offset in range(260)]
+        def loader(code, day, sources):
+            if code == 'sz000630':
+                raise ValueError('fixture upstream error')
+            return rows
+        with self.assertLogs(level='WARNING') as logs:
+            result = scan.snapshot(rows[-1][0], {'sz000630': 'stock'}, loader)
+        self.assertEqual(result['errors']['sz000630'], 'fixture upstream error')
+        self.assertIn('sz000630', logs.output[0])
+        self.assertIn('fixture upstream error', logs.output[0])
+
     def test_api_response_and_business_error(self):
         def response(payload):
             return io.BytesIO(json.dumps(payload).encode())

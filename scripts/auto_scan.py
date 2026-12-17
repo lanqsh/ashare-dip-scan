@@ -57,9 +57,9 @@ def init_candidate_pool(day):
             logging.info(f'✓ {code} {name} 市值{data["float_cap"]/100_000_000:.0f}亿')
             sys.stdout.flush()
 
-        except Exception as e:
+        except Exception:
             stats['失败'] += 1
-            logging.warning(f'✗ {code} {name} - {e}')
+            logging.warning('✗ %s %s 财务数据处理失败', code, name, exc_info=True)
             sys.stdout.flush()
             time.sleep(1)
 

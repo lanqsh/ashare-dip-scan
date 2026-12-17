@@ -57,23 +57,32 @@ def shortlist(records):
 
 def financials(code, market_day, day):
     thscode = code[2:] + {'sh': '.SH', 'sz': '.SZ', 'bj': '.BJ'}[code[:2]]
+    stage = '行情快照'
     try:
         price_data, _ = scan.api_get('/api/a-share/prices/snapshot', {'thscodes': thscode})
-        quote = next(item for item in price_data.get('item', []) if item['thscode'] == thscode)
+        quote = next((item for item in price_data.get('item', []) if item['thscode'] == thscode), None)
+        if quote is None:
+            raise ValueError(f'未返回 {thscode} 的行情')
         if not quote.get('last_price') or not quote.get('prev_price'):
             raise ValueError('行情缺失')
         quote_date = datetime.fromtimestamp(price_data['timestamp']/1000, BEIJING).date().isoformat()
         if quote_date < market_day:
             raise ValueError(f'行情过期: {quote_date}')
+        stage = '集合竞价流通市值'
         cap_data, _ = scan.api_get('/api/a-share/auction/snapshot', {'thscodes': thscode, 'stage': 'final'})
-        auction_item = next(item for item in cap_data.get('item', []) if item['thscode'] == thscode)
+        auction_item = next((item for item in cap_data.get('item', []) if item['thscode'] == thscode), None)
+        if auction_item is None:
+            raise ValueError(f'未返回 {thscode} 的竞价数据')
         cap = float(auction_item['float_market_cap'])
+        stage = '利润表'
         finance_data, _ = scan.api_get('/api/a-share/financials/income-statements',
                                        {'thscode': thscode, 'period': 'quarterly', 'limit': '20'})
         reports = [row for row in finance_data.get('item', [])
                    if row.get('period_end_ms') and row['period_end_ms'] <= int(datetime.fromisoformat(day).replace(tzinfo=BEIJING).timestamp()*1000)
                    and datetime.fromtimestamp(row['report_date_ms']/1000, BEIJING).date().isoformat() <= day]
         reports.sort(key=lambda row: row['period_end_ms'])
+        if not reports:
+            raise ValueError(f'截至 {day} 没有已披露的利润表')
         latest = reports[-1]
         latest_year = datetime.fromtimestamp(latest['period_end_ms']/1000, BEIJING).date().year
         annual = next((row for row in reversed(reports)
@@ -87,7 +96,7 @@ def financials(code, market_day, day):
             cumulative_profit = sum(float(row['parent_holder_net_profit']) for row in year_rows)
         profit = cumulative_profit
     except Exception as error:
-        raise ValueError('财务或行情数据获取失败') from error
+        raise ValueError(f'{thscode} {stage}获取失败: {type(error).__name__}: {error}') from error
 
     if not all(math.isfinite(value) for value in (profit, cap)) or cap <= 0:
         raise ValueError('财务数据无效')
