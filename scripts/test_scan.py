@@ -56,6 +56,36 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(api.call_args.args[0], '/api/a-share/prices/historical')
         self.assertEqual(sources['sh000000/day'], 'fixture')
 
+    def test_fetch_ignores_excluded_daily_bar_before_price_conversion(self):
+        from datetime import datetime, timezone
+        def item(day, opening):
+            return dict(date_ms=int(datetime.fromisoformat(day).replace(tzinfo=timezone.utc).timestamp() * 1000),
+                        open_price=opening, close_price=10, high_price=11, low_price=9, volume=100)
+        data = {'item': [item('2026-12-17', 10), item('2026-12-18', None)]}
+        with patch.object(scan, 'api_get', return_value=(data, 'fixture')):
+            rows = scan.fetch('sh000300', '2026-12-17', {}, before='2026-12-18')
+        self.assertEqual(rows, [['2026-12-17', 10, 10, 11, 9, 100]])
+
+    def test_fetch_reports_missing_required_price_with_code_and_date(self):
+        from datetime import datetime, timezone
+        stamp = int(datetime(2026, 12, 17, tzinfo=timezone.utc).timestamp() * 1000)
+        data = {'item': [dict(date_ms=stamp, open_price=None, close_price=10,
+                              high_price=11, low_price=9, volume=100)]}
+        with patch.object(scan, 'api_get', return_value=(data, 'fixture')):
+            with self.assertRaisesRegex(ValueError, 'sh000300.*2026-12-17.*open_price'):
+                scan.fetch('sh000300', '2026-12-17', {}, before='2026-12-18')
+
+    def test_snapshot_rejects_missing_benchmark_price(self):
+        from datetime import datetime, timezone
+        stamp = int(datetime(2026, 12, 17, tzinfo=timezone.utc).timestamp() * 1000)
+        data = {'item': [dict(date_ms=stamp, open_price=None, close_price=10,
+                              high_price=11, low_price=9, volume=100)]}
+        with patch.object(scan, 'api_get', return_value=(data, 'fixture')):
+            with self.assertRaisesRegex(ValueError, '沪深300基准不可用') as raised:
+                scan.snapshot('2026-12-17', {}, lambda code, day, sources:
+                              scan.fetch(code, day, sources, before='2026-12-18'))
+        self.assertIn('sh000300 2026-12-17 open_price', str(raised.exception.__cause__))
+
     def test_weekly_fetch_excludes_old_invalid_bar_but_keeps_current_week(self):
         from datetime import datetime, timezone
         start = date(2022, 1, 7)

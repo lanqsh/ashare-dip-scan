@@ -163,9 +163,18 @@ def fetch(code, day, sources, period='day', *, before=None):
         data, url = api_get('/api/a-share/prices/historical',
                             {'thscode': thscode, 'interval': interval, 'start': start, 'end': end, 'adjust': 'forward'})
         raw = data.get('item', [])
-    rows = [[datetime.fromtimestamp(item['date_ms']/1000, timezone(timedelta(hours=8))).date().isoformat(),
-             float(item['open_price']), float(item['close_price']), float(item['high_price']),
-             float(item['low_price']), float(item['volume'])] for item in raw]
+    rows = []
+    for item in raw:
+        stamp = datetime.fromtimestamp(item['date_ms']/1000, shanghai).date().isoformat()
+        if before and period == 'day' and stamp >= before:
+            continue
+        values = []
+        for field in ('open_price', 'close_price', 'high_price', 'low_price', 'volume'):
+            try:
+                values.append(float(item[field]))
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(f'{code} {stamp} {field} 行情缺失或无效') from error
+        rows.append([stamp, *values])
     if interval == '1w':
         rows = [row for index, row in enumerate(rows)
                 if index == len(rows)-1 or date.fromisoformat(row[0]).isocalendar()[:2] !=
@@ -173,8 +182,6 @@ def fetch(code, day, sources, period='day', *, before=None):
         if any(left[0] >= right[0] for left, right in zip(rows, rows[1:])):
             raise ValueError('周线日期顺序无效')
         rows = rows[-201:]
-    if before and period == 'day':
-        rows = [row for row in rows if row[0] < before]
     target = rows[-1][0] if before and period == 'week' and rows else day
     rows = validate(rows, target, 1)
     sources[code+'/'+period] = url
